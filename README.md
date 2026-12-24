@@ -29,6 +29,12 @@ docker compose restart api
 
 Open Genie at `http://localhost:5173`, the commerce API at `http://localhost:3001`, and configure an MCP client to `http://localhost:3002/mcp` with the test bearer token. The seed step replaces the demo catalog with the company dataset. Stop the services with `docker compose down`; add `-v` only when you also want to delete the local Postgres volume.
 
+## Deploy the public demo to Render
+
+The repository includes `render.yaml` for a no-cost demo deployment: a static Genie site, the commerce API, the remote MCP server, and a free Postgres database. Open the [Render Blueprint creation page](https://dashboard.render.com/blueprint/new), connect `dipak-96k/twiggy-genie-project-`, choose the `main` branch, and apply the Blueprint. Render will build all three app services and link the database. The free web services can sleep while idle; the free Postgres database expires after 30 days, so treat this as a demo and do not store data you need to keep. No payment method or paid plan is required by this Blueprint.
+
+After it is live, check `/health` on the API service. The MCP endpoint is `https://<MCP-service-host>/mcp`; create evaluator tokens with `POST https://<API-service-host>/api/eval/token`. The static web service gets the API hostname from Render at build time.
+
 ## Test token
 
 Create a fresh user profile and get a bearer token:

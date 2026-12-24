@@ -7,7 +7,7 @@ type CartView = { items: Array<{ dishId: string; quantity: number; dish?: { name
 type GroupView = { id: string; title: string; status: string; members: Array<{ userId: string; displayName: string }>; items: Array<{ id: string; dishId: string; quantity: number; contributor: string; dish?: { name: string; price: number } }>; total: number; canCheckout: boolean };
 type SpeechRecognitionLike = { lang: string; interimResults: boolean; onresult: ((event: any) => void) | null; onerror: (() => void) | null; onend: (() => void) | null; start(): void; stop(): void };
 declare global { interface Window { SpeechRecognition?: new () => SpeechRecognitionLike; webkitSpeechRecognition?: new () => SpeechRecognitionLike } }
-const api = import.meta.env.VITE_API_URL ?? "http://localhost:3001";
+const api = import.meta.env.VITE_API_URL ?? (import.meta.env.VITE_API_HOST ? `https://${import.meta.env.VITE_API_HOST}` : "http://localhost:3001");
 
 function App() {
   const [token, setToken] = useState(localStorage.getItem("twiggy-token") ?? "");
