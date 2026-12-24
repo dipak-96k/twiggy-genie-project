@@ -43,7 +43,14 @@ export async function initializePersistence(): Promise<void> {
   console.log(`Postgres persistence ready (${users.size} users, ${restaurants.length} restaurants, ${dishes.length} dishes)`);
 }
 
-export async function persistState(): Promise<void> {
+let pendingWrite = Promise.resolve();
+export function persistState(): Promise<void> {
+  const write = pendingWrite.then(writeState);
+  pendingWrite = write.catch(() => {});
+  return write;
+}
+
+async function writeState(): Promise<void> {
   if (!pool) return;
   await initializePersistence();
   const client = await pool.connect();

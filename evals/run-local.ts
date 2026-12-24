@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { chatErrorMessage, fetchWithStartupRetry } from "../apps/api/src/upstream.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +10,18 @@ const cli = fileURLToPath(new URL("../node_modules/tsx/dist/cli.mjs", import.met
 const children: ReturnType<typeof spawn>[] = [];
 async function ready(url: string, accept: (status: number) => boolean) { const until = Date.now() + 20_000; while (Date.now() < until) { try { const response = await fetch(url); if (accept(response.status)) return; } catch {} await new Promise(resolve => setTimeout(resolve, 250)); } throw new Error(`Service not ready: ${url}`); }
 try {
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  try {
+    globalThis.fetch = async () => new Response(null, { status: ++attempts === 1 ? 502 : 200 });
+    const request = (method: string) => ({ method: "POST", body: JSON.stringify({ method }) });
+    assert.equal((await fetchWithStartupRetry("http://localhost", request("initialize"))).status, 200);
+    assert.equal(attempts, 2);
+    attempts = 0;
+    assert.equal((await fetchWithStartupRetry("http://localhost", request("tools/call"))).status, 502);
+    assert.equal(attempts, 1);
+    assert.doesNotMatch(chatErrorMessage(new Error("<html>502</html>")), /html/i);
+  } finally { globalThis.fetch = originalFetch; }
   if (!externalApi) {
     const api = spawn(process.execPath, [cli, "apps/api/src/server.ts"], { env, stdio: "inherit", cwd: process.cwd() }); children.push(api);
     await ready(`http://127.0.0.1:${apiPort}/health`, status => status === 200);

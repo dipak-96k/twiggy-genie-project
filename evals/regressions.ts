@@ -20,8 +20,8 @@ async function call(name: string, args = {}) {
   assert.ok(!result.isError, name + " failed");
   return result.structuredContent as Record<string, any>;
 }
-async function chat(text: string, confirmationId?: string) {
-  const frames = await (await post("/api/agent/chat", token, { text, confirmationId })).text();
+async function chat(text: string, confirmationId?: string, suggestionId?: string) {
+  const frames = await (await post("/api/agent/chat", token, { text, confirmationId, suggestionId })).text();
   const reply = frames.split("\n\n").find(frame => frame.startsWith("event: reply\n"));
   assert.ok(reply);
   return JSON.parse(reply.split("\ndata: ")[1]);
@@ -31,6 +31,18 @@ try {
   const { restaurants } = await call("search_restaurants");
   const menu = await call("get_menu", { restaurantId: restaurants[0].id });
   assert.ok(menu.items.every((item: any) => Number.isFinite(item.etaMinutes)));
+  const stopped = await chat("actually, cancel that");
+  assert.ok(stopped.cancelled);
+  assert.equal((await call("view_cart")).items.length, 0);
+  const offered = await (await fetch(api + "/api/suggestions", { headers: { Authorization: "Bearer " + token } })).json();
+  const suggestion = offered.suggestions.at(-1);
+  const picked = await chat("Add " + suggestion.name, undefined, suggestion.id);
+  const chosen = await call("preview_order");
+  assert.equal(chosen.items[0].dishId, suggestion.id);
+  assert.equal(chosen.total, suggestion.price);
+  assert.ok((await chat("cancel that", picked.confirmationId)).cancelled);
+  assert.equal((await post("/api/orders", token, { confirmationId: picked.confirmationId })).status, 409);
+  await call("remove_from_cart", { dishId: suggestion.id });
   const first = await chat("mujhe masaledar shakahari 300 rupaye se kam bina moongfali");
   assert.ok(first.confirmationId);
   const before = await call("preview_order");

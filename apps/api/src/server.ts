@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { fetchWithStartupRetry, chatErrorMessage } from "./upstream.js";
 import express from "express";
 import cors from "cors";
 import { randomUUID, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
@@ -19,7 +20,7 @@ app.use(cors()); app.use(express.json());
 app.use((req, res, next) => {
   if (!isPersistenceEnabled() || !["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
   const send = res.json.bind(res);
-  res.json = ((body: unknown) => { void persistState().then(() => send(body)).catch(error => { console.error("Persistence write failed", error); if (!res.headersSent) { res.status(500); send({ error: "Could not persist commerce state" }); } }); return res; }) as typeof res.json;
+  res.json = ((body: unknown) => { if (res.statusCode >= 400) return send(body); void persistState().then(() => send(body)).catch(error => { console.error("Persistence write failed", error); if (!res.headersSent) { res.status(500); send({ error: "Could not persist commerce state" }); } }); return res; }) as typeof res.json;
   next();
 });
 const profileSchema = z.object({ diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]), allergens: z.array(z.string()).default([]), city: z.string().min(1), budget: z.number().nonnegative(), address: z.string().optional(), lat: z.number().optional(), lng: z.number().optional() });
@@ -52,7 +53,7 @@ app.get("/api/suggestions", auth, (req, res) => {
   res.json({ period, suggestions });
 });
 app.post("/api/agent/chat", auth, async (req, res) => {
-  const parsed = z.object({ text: z.string().min(1), confirmationId: z.string().optional() }).safeParse(req.body);
+  const parsed = z.object({ text: z.string().min(1), suggestionId: z.string().optional(), confirmationId: z.string().optional() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
   const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""); const text = parsed.data.text.trim(); const lower = normalizeHinglish(text); const userProfile = (req as any).user.profile as Profile;
   const requestedAllergens = ["peanut", "dairy", "soy", "shellfish", "egg", "gluten", "tree_nut"].filter(a => new RegExp(`(?:no|without|allergic to)\\s+(?:${a === "tree_nut" ? "tree nuts?" : a + "s?"})`, "i").test(lower));
@@ -63,8 +64,18 @@ app.post("/api/agent/chat", auth, async (req, res) => {
       for (const chunk of String(data.text).match(/\S+\s*/g) ?? []) res.write(`event: reply-delta\ndata: ${JSON.stringify({ text: chunk })}\n\n`);
     }
     return res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`); };
+  if (/^(?:(?:actually|please)[, ]+)*(?:cancel(?: that| it| checkout)?|never ?mind|stop|no thanks)[.!?]*$/i.test(lower)) {
+    const proof = confirmations.get(parsed.data.confirmationId ?? "");
+    if (proof && proof.userId === (req as any).user.id && !proof.groupId) {
+      confirmations.delete(parsed.data.confirmationId!);
+      await persistState();
+    }
+    event("reply", { text: "Checkout stopped. Your cart is unchanged.", cancelled: true });
+    res.end();
+    return;
+  }
   const client = new Client({ name: "twiggy-genie-web", version: "0.1.0" });
-  const transport = new StreamableHTTPClientTransport(new URL(process.env.MCP_SERVER_URL ?? "http://localhost:3002/mcp"), { requestInit: { headers: { Authorization: `Bearer ${token}` } } });
+  const transport = new StreamableHTTPClientTransport(new URL(process.env.MCP_SERVER_URL ?? "http://localhost:3002/mcp"), { fetch: fetchWithStartupRetry, requestInit: { headers: { Authorization: `Bearer ${token}` } } });
   async function tool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> { event("trace", { tool: name, input: args, state: "running" }); const result: any = await client.callTool({ name, arguments: args }); if (result.isError) throw new Error(result.content?.[0]?.text ?? `${name} failed`); const raw = result.structuredContent?.restaurants ?? result.structuredContent?.json ?? result.structuredContent ?? result.content?.find((x: any) => x.type === "text")?.text; const value = typeof raw === "string" ? JSON.parse(raw) : raw; event("trace", { tool: name, state: "complete", output: value }); return value as T; }
   try {
     await client.connect(transport);
@@ -80,7 +91,8 @@ app.post("/api/agent/chat", auth, async (req, res) => {
     let preferenceNote = "";
     const asksUsual = /\b(?:usual|favorite|favourite)\b/.test(lower);
     const quantity = lower.match(/(?:make it|set (?:the )?quantity to|change (?:it|that) to)\s*(\d+|two|three|four)/);
-    if (lower === "preview cart") { /* The common preview step below reads the current cart. */ }
+    if (parsed.data.suggestionId) { await tool("add_to_cart", { dishId: parsed.data.suggestionId, quantity: 1 }); }
+    else if (lower === "preview cart") { /* The common preview step below reads the current cart. */ }
     else if (asksUsual) {
       const requestedRestaurant = restaurants.find(r => lower.includes(r.name.toLowerCase())); const ownOrders = [...orders.values()].filter(o => o.userId === (req as any).user.id).sort((a, b) => b.createdAt - a.createdAt); const counts = new Map<string, { count: number; last: number }>();
       for (const order of ownOrders) for (const item of order.items) { const dish = dishes.find(d => d.id === item.dishId); if (!dish || (requestedRestaurant && dish.restaurantId !== requestedRestaurant.id)) continue; const old = counts.get(dish.id) ?? { count: 0, last: order.createdAt }; counts.set(dish.id, { count: old.count + item.quantity, last: Math.max(old.last, order.createdAt) }); }
@@ -116,7 +128,7 @@ app.post("/api/agent/chat", auth, async (req, res) => {
     const items = preview.items.map((i: any) => `${i.quantity} × ${i.dish.name} (₹${i.dish.price})`).join(", ");
     event("reply", { text: `${preferenceNote}${isAlternative ? "I couldn’t find an exact match, so I chose the closest safe alternative. " : ""}Cart preview: ${items}. Total ₹${preview.total}.${`${preview.overBudget ? " This exceeds your default budget." : ""}${preview.requiresExtraConfirmation ? " This is above ₹2,000." : ""} Reply “yes${preview.overBudget || preview.requiresExtraConfirmation ? ", confirm " + [preview.overBudget && "over budget", preview.requiresExtraConfirmation && "over 2000"].filter(Boolean).join(" and ") : ""}” to place the order.`}`, confirmationId: preview.confirmationId, requiresExtraConfirmation: preview.requiresExtraConfirmation });
     res.end();
-  } catch (error) { event("reply", { text: `I couldn’t complete that: ${(error as Error).message}` }); res.end(); }
+  } catch (error) { event("reply", { text: chatErrorMessage(error) }); res.end(); }
   finally { await client.close().catch(() => undefined); }
 });
 app.get("/api/restaurants", auth, (req, res) => {
