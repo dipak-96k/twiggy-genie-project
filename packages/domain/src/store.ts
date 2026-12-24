@@ -26,4 +26,4 @@ export function createUser(profile: Profile, email?: string, passwordHash?: stri
   const token = randomUUID(); users.set(user.id, user); tokens.set(token, user.id); carts.set(user.id, { userId: user.id, items: [] }); return { user, token };
 }
 export function userForToken(token: string | undefined): User | undefined { const id = token ? tokens.get(token) : undefined; return id ? users.get(id) : undefined; }
-export function cartHash(userId: string): string { return JSON.stringify(carts.get(userId)?.items ?? []); }
+export function cartHash(userId: string): string { return JSON.stringify(carts.get(userId)); }

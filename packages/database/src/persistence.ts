@@ -26,7 +26,7 @@ export async function initializePersistence(): Promise<void> {
     pool.query("SELECT id,profile,email,password_hash FROM users"), pool.query("SELECT token,user_id FROM auth_tokens"),
     pool.query("SELECT id,name,city,cuisine,rating,open,delivery_base_minutes,description,lat,lng FROM restaurants"),
     pool.query("SELECT id,restaurant_id,name,description,price,diet,jain_friendly,spice,allergens,prep_minutes FROM dishes"),
-    pool.query("SELECT user_id,items FROM carts"), pool.query("SELECT id,user_id,items,total,status,created_at FROM orders"), pool.query("SELECT id,user_id,cart_hash,extract(epoch from expires_at)*1000 AS expires_at,group_id FROM confirmations"), pool.query("SELECT id,owner_id,title,status,members,items,order_id,created_at FROM group_orders")
+    pool.query("SELECT user_id,items,max_total FROM carts"), pool.query("SELECT id,user_id,items,total,status,created_at FROM orders"), pool.query("SELECT id,user_id,cart_hash,extract(epoch from expires_at)*1000 AS expires_at,group_id FROM confirmations"), pool.query("SELECT id,owner_id,title,status,members,items,order_id,created_at FROM group_orders")
   ]);
   for (const m of [users, tokens, carts, orders, confirmations, groups]) m.clear();
   if (restaurantRows.rowCount) {
@@ -35,7 +35,7 @@ export async function initializePersistence(): Promise<void> {
   }
   for (const r of userRows.rows) users.set(r.id, { id: r.id, profile: r.profile, ...(r.email ? { email: r.email } : {}), ...(r.password_hash ? { passwordHash: r.password_hash } : {}) } as User);
   for (const r of tokenRows.rows) tokens.set(r.token, r.user_id);
-  for (const r of cartRows.rows) carts.set(r.user_id, { userId: r.user_id, items: r.items } as Cart);
+  for (const r of cartRows.rows) carts.set(r.user_id, { userId: r.user_id, items: r.items, maxTotal: r.max_total == null ? undefined : Number(r.max_total) } as Cart);
   for (const r of orderRows.rows) orders.set(r.id, { id: r.id, userId: r.user_id, items: r.items, total: Number(r.total), status: r.status, createdAt: new Date(r.created_at).getTime() } as Order);
   for (const r of confirmationRows.rows) confirmations.set(r.id, { userId: r.user_id, cartHash: r.cart_hash, expiresAt: Number(r.expires_at), ...(r.group_id ? { groupId: r.group_id } : {}) });
   for (const r of groupRows.rows) groups.set(r.id, { id: r.id, ownerId: r.owner_id, title: r.title, status: r.status, members: r.members, items: r.items, createdAt: new Date(r.created_at).getTime(), ...(r.order_id ? { orderId: r.order_id } : {}) });
@@ -51,7 +51,7 @@ export async function persistState(): Promise<void> {
     await client.query("BEGIN");
     for (const u of users.values()) await client.query("INSERT INTO users(id,profile,email,password_hash) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET profile=EXCLUDED.profile,email=EXCLUDED.email,password_hash=EXCLUDED.password_hash", [u.id, JSON.stringify(u.profile), u.email ?? null, u.passwordHash ?? null]);
     for (const [token, userId] of tokens) await client.query("INSERT INTO auth_tokens(token,user_id) VALUES($1,$2) ON CONFLICT(token) DO NOTHING", [token, userId]);
-    for (const [userId, cart] of carts) await client.query("INSERT INTO carts(user_id,items) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET items=EXCLUDED.items", [userId, JSON.stringify(cart.items)]);
+    for (const [userId, cart] of carts) await client.query("INSERT INTO carts(user_id,items,max_total) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET items=EXCLUDED.items,max_total=EXCLUDED.max_total", [userId, JSON.stringify(cart.items), cart.maxTotal ?? null]);
     for (const o of orders.values()) await client.query("INSERT INTO orders(id,user_id,items,total,status,created_at) VALUES($1,$2,$3,$4,$5,to_timestamp($6/1000.0)) ON CONFLICT(id) DO UPDATE SET items=EXCLUDED.items,total=EXCLUDED.total,status=EXCLUDED.status", [o.id, o.userId, JSON.stringify(o.items), o.total, o.status, o.createdAt]);
     await client.query("DELETE FROM confirmations");
     for (const [id, c] of confirmations) await client.query("INSERT INTO confirmations(id,user_id,cart_hash,expires_at,group_id) VALUES($1,$2,$3,to_timestamp($4/1000.0),$5)", [id, c.userId, c.cartHash, c.expiresAt, c.groupId ?? null]);

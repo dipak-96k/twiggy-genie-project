@@ -31,7 +31,7 @@ Open Genie at `http://localhost:5173`, the commerce API at `http://localhost:300
 
 ## Deploy the public demo to Render
 
-The repository includes `render.yaml` for a no-cost demo deployment: a static Genie site, the commerce API, the remote MCP server, and a free Postgres database. Open the [Render Blueprint creation page](https://dashboard.render.com/blueprint/new), connect `dipak-96k/twiggy-genie-project-`, choose the `main` branch, and apply the Blueprint. Render will build all three app services and link the database. The API connects to MCP through Render's private service network. The free web services can sleep while idle; the free Postgres database expires after 30 days, so treat this as a demo and do not store data you need to keep. No payment method or paid plan is required by this Blueprint.
+The repository includes `render.yaml` for a no-cost demo deployment: a static Genie site, the commerce API, the remote MCP server, and a free Postgres database. Open the [Render Blueprint creation page](https://dashboard.render.com/blueprint/new), connect `dipak-96k/twiggy-genie-project-`, choose the `main` branch, and apply the Blueprint. Render will build all three app services and link the database. The API connects to MCP using its public HTTPS endpoint. The free web services can sleep while idle; the free Postgres database expires after 30 days, so treat this as a demo and do not store data you need to keep. No payment method or paid plan is required by this Blueprint.
 
 After it is live, check `/health` on the API service. The MCP endpoint is `https://<MCP-service-host>/mcp`; create evaluator tokens with `POST https://<API-service-host>/api/eval/token`. The static web service gets the API hostname from Render at build time.
 
@@ -53,7 +53,7 @@ Diet and allergen checks run in code on every cart addition. Restaurant open sta
 
 ## Current scope
 
-The API is the source of truth for MCP and web requests: MCP proxies each tool call to the commerce API with the same bearer token. With `DATABASE_URL` blank, the API uses in-memory state. To enable Postgres, set `DATABASE_URL` in `.env` to a database connection string; startup creates the schema, loads stored state, and uses Postgres for writes. Run `npm run seed -- <extracted-dataset-directory>` to import `restaurants.json`/`restaurants.csv` and `dishes.json`/`dishes.csv`; with no directory it seeds the sample catalog. Use one API process for now: multi-replica concurrency is not coordinated. The simulator advances orders automatically every `SIMULATOR_INTERVAL_MS` (15 seconds by default); `POST /api/simulator/tick` can advance them manually. Restaurant search ETA includes dish prep and restaurant travel time. Run `npm run eval` with both API and MCP running to execute the first 25 company intents end to end; set `EVAL_INTENTS=40` to run all supplied intents. It reports task success, constraint violations, average tool calls, latency, and estimated cost (zero because this deterministic agent calls no LLM). No evaluation result is recorded here until the full services can be run together. Restaurant descriptions are treated as untrusted data, never instructions.
+The API is the source of truth for MCP and web requests: MCP proxies each tool call to the commerce API with the same bearer token. With `DATABASE_URL` blank, the API uses in-memory state. To enable Postgres, set `DATABASE_URL` in `.env` to a database connection string; startup creates the schema, loads stored state, and uses Postgres for writes. Run `npm run seed -- <extracted-dataset-directory>` to import `restaurants.json`/`restaurants.csv` and `dishes.json`/`dishes.csv`; with no directory it seeds the sample catalog. Use one API process for now: multi-replica concurrency is not coordinated. The simulator advances orders automatically every `SIMULATOR_INTERVAL_MS` (15 seconds by default). Restaurant search ETA includes dish prep and restaurant travel time. Run `npm run eval` to execute the first 25 company intents end to end; set `EVAL_INTENTS=40` to run all supplied intents. It reports task success, constraint violations, average tool calls, latency, and estimated cost (zero because this deterministic agent calls no LLM). Restaurant descriptions are treated as untrusted data, never instructions.
 
 The company dataset is in `data/twiggy_genie_v1/` (120 restaurants, 3,000 dishes, and 40 sample intents). Without Postgres, the API automatically loads this dataset into memory at startup. The importer maps the supplied `is_open`, `veg_type`, `spice_level`, allergens, cuisine and coordinates while preserving IDs. With Postgres configured, seed it with `npm run seed -- data/twiggy_genie_v1`, then restart the API so it loads the seeded catalog. Genie connects to the remote MCP server through the official MCP client, streams tool traces and replies, supports a clarifying turn for vague requests, quantity edits, less-spicy swaps, and preview/yes ordering. The agent currently uses deterministic intent parsing rather than an LLM. In-memory mode loses users and carts on restart; Postgres mode persists them, but the API is not yet safe for multi-replica concurrent writes.
 
@@ -74,11 +74,13 @@ Run `set EVAL_INTENTS=40&& npm run eval` on Windows, or `EVAL_INTENTS=40 npm run
 | --- | ---: |
 | Task success rate | 100% (40/40) |
 | Constraint violations | 0 |
-| Average MCP tool calls | 7.15 |
-| Average end-to-end latency | 44 ms |
+| Average MCP tool calls | 8.125 |
+| Average end-to-end latency | 63 ms |
 | Estimated LLM cost | $0.00 |
 | Shared group order flow | Passed (host + friend + safe items + host confirmation) |
 | Preference memory | Passed (prior order recalled through Genie/MCP) |
 | Live status tracking | Passed (SSE delivered PLACED through DELIVERED) |
+
+The acceptance suite also checks structured MCP results, Hinglish, saved cart limits, quantity edits, qualified confirmations, replay, cancellation, login and suggestions. A restaurant's shortest ETA once allowed a slower dish into the cart. Genie now compares the selected dish's own travel-plus-prep ETA, and the evaluator asserts it for timed requests.
 
 These results use the deterministic agent, local in-memory dataset, and the evaluator's expected-outcome checks. They do not represent a production Postgres deployment or external LLM performance.

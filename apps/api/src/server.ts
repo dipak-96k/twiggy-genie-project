@@ -44,8 +44,9 @@ app.get("/api/suggestions", auth, (req, res) => {
   const suggestions = dishes
     .filter(dish => {
       const restaurant = restaurantById.get(dish.restaurantId);
-      return restaurant?.open && dish.price <= user.profile.budget && !validateDishForProfile(dish, user.profile) && keywords.some(keyword => dish.name.toLowerCase().includes(keyword));
+      return restaurant?.open && restaurant.city.toLowerCase() === user.profile.city.toLowerCase() && dish.price <= user.profile.budget && !validateDishForProfile(dish, user.profile);
     })
+    .sort((a, b) => Number(keywords.some(k => b.name.toLowerCase().includes(k))) - Number(keywords.some(k => a.name.toLowerCase().includes(k))))
     .slice(0, 5)
     .map(dish => ({ ...dish, restaurant: restaurantById.get(dish.restaurantId)?.name }));
   res.json({ period, suggestions });
@@ -57,24 +58,30 @@ app.post("/api/agent/chat", auth, async (req, res) => {
   const requestedAllergens = ["peanut", "dairy", "soy", "shellfish", "egg", "gluten", "tree_nut"].filter(a => new RegExp(`(?:no|without|allergic to)\\s+(?:${a === "tree_nut" ? "tree nuts?" : a + "s?"})`, "i").test(lower));
   const safetyProfile: Profile = { ...userProfile, allergens: [...new Set([...userProfile.allergens, ...requestedAllergens])], diet: /\bjain\b/.test(lower) ? "jain" : /\b(?:vegetarian|veg)\b/.test(lower) && userProfile.diet !== "jain" ? "veg" : userProfile.diet };
   res.status(200); res.setHeader("Content-Type", "text/event-stream"); res.setHeader("Cache-Control", "no-cache, no-transform"); res.setHeader("Connection", "keep-alive"); res.flushHeaders?.();
-  const event = (name: string, data: unknown) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+  const event = (name: string, data: any) => {
+    if (name === "reply") {
+      for (const chunk of String(data.text).match(/\S+\s*/g) ?? []) res.write(`event: reply-delta\ndata: ${JSON.stringify({ text: chunk })}\n\n`);
+    }
+    return res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`); };
   const client = new Client({ name: "twiggy-genie-web", version: "0.1.0" });
   const transport = new StreamableHTTPClientTransport(new URL(process.env.MCP_SERVER_URL ?? "http://localhost:3002/mcp"), { requestInit: { headers: { Authorization: `Bearer ${token}` } } });
-  async function tool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> { event("trace", { tool: name, input: args, state: "running" }); const result: any = await client.callTool({ name, arguments: args }); if (result.isError) throw new Error(result.content?.[0]?.text ?? `${name} failed`); const raw = result.structuredContent?.json ?? result.structuredContent ?? result.content?.find((x: any) => x.type === "text")?.text; const value = typeof raw === "string" ? JSON.parse(raw) : raw; event("trace", { tool: name, state: "complete", output: value }); return value as T; }
+  async function tool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> { event("trace", { tool: name, input: args, state: "running" }); const result: any = await client.callTool({ name, arguments: args }); if (result.isError) throw new Error(result.content?.[0]?.text ?? `${name} failed`); const raw = result.structuredContent?.restaurants ?? result.structuredContent?.json ?? result.structuredContent ?? result.content?.find((x: any) => x.type === "text")?.text; const value = typeof raw === "string" ? JSON.parse(raw) : raw; event("trace", { tool: name, state: "complete", output: value }); return value as T; }
   try {
     await client.connect(transport);
-    if (parsed.data.confirmationId && /^(yes|yeah|yep|confirm|place it|order it)\b/.test(lower)) {
-      const placed = await tool<any>("place_order", { confirmationId: parsed.data.confirmationId, highValueConfirmed: /over\s*2,?000|above\s*2,?000/.test(lower) });
+    if (parsed.data.confirmationId && /^(yes|yeah|yep|confirm|place it|order it)(?:,? confirm (?:over budget|over 2000|over budget and over 2000))?[.!]?$/.test(lower)) {
+      const placed = await tool<any>("place_order", { confirmationId: parsed.data.confirmationId, budgetConfirmed: /confirm over budget/.test(lower), highValueConfirmed: /over\s*2,?000|above\s*2,?000/.test(lower) });
       event("reply", { text: `Order placed. Your order id is ${placed.id}.`, order: placed, done: true }); res.end(); return;
     }
-    if (/^(order (food|something)|something to eat|recommend( something)?)\??$/.test(lower) || /^(make it two|make it 2)$/.test(lower)) {
+    if (parsed.data.confirmationId && /^(yes|confirm)\b/.test(lower)) { event("reply", { text: "What change would you like before checkout?", needsClarification: true }); res.end(); return; }
+    if (/^(order (food|something)|something to eat|recommend( something)?)\??$/.test(lower)) {
       event("reply", { text: "What dish or cuisine would you like, and do you have a budget or delivery-time limit?", needsClarification: true }); res.end(); return;
     }
     let isAlternative = false;
     let preferenceNote = "";
     const asksUsual = /\b(?:usual|favorite|favourite)\b/.test(lower);
     const quantity = lower.match(/(?:make it|set (?:the )?quantity to|change (?:it|that) to)\s*(\d+|two|three|four)/);
-    if (asksUsual) {
+    if (lower === "preview cart") { /* The common preview step below reads the current cart. */ }
+    else if (asksUsual) {
       const requestedRestaurant = restaurants.find(r => lower.includes(r.name.toLowerCase())); const ownOrders = [...orders.values()].filter(o => o.userId === (req as any).user.id).sort((a, b) => b.createdAt - a.createdAt); const counts = new Map<string, { count: number; last: number }>();
       for (const order of ownOrders) for (const item of order.items) { const dish = dishes.find(d => d.id === item.dishId); if (!dish || (requestedRestaurant && dish.restaurantId !== requestedRestaurant.id)) continue; const old = counts.get(dish.id) ?? { count: 0, last: order.createdAt }; counts.set(dish.id, { count: old.count + item.quantity, last: Math.max(old.last, order.createdAt) }); }
       const preferred = [...counts.entries()].sort((a, b) => b[1].count - a[1].count || b[1].last - a[1].last).map(([dishId]) => dishes.find(d => d.id === dishId)).find((d): d is NonNullable<typeof d> => !!d && !validateDishForProfile(d, safetyProfile));
@@ -82,29 +89,32 @@ app.post("/api/agent/chat", auth, async (req, res) => {
       await tool("add_to_cart", { dishId: preferred.id, quantity: 1 }); preferenceNote = `Based on your past orders, I picked ${preferred.name}. `;
     } else if (quantity) {
       const desired = ({ two: 2, three: 3, four: 4 } as Record<string, number>)[quantity[1]] ?? Number(quantity[1]); const cart = await tool<any>("view_cart"); const first = cart.items?.[0];
-      if (!first) { event("reply", { text: "What item should I make two?", needsClarification: true }); res.end(); return; }
-      await tool("remove_from_cart", { dishId: first.dishId }); if (desired > 0) await tool("add_to_cart", { dishId: first.dishId, quantity: desired });
+      if (!first || cart.items.length !== 1) { event("reply", { text: "Which cart item should I change?", needsClarification: true }); res.end(); return; }
+      if (desired === 0) await tool("remove_from_cart", { dishId: first.dishId }); else await tool("add_to_cart", { dishId: first.dishId, replaceDishId: first.dishId, quantity: desired });
     } else if (lower.includes("swap") && lower.includes("less spicy")) {
-      const cart = await tool<any>("view_cart"); const old = cart.items?.[0]; if (!old) { event("reply", { text: "Your cart is empty. Which dish would you like me to find?", needsClarification: true }); res.end(); return; }
+      const cart = await tool<any>("view_cart"); const term = lower.match(/swap\s+(?:the\s+)?(.+?)\s+(?:for|with)/)?.[1]; const matches = cart.items.filter((i: { dishId: string }) => !term || dishes.find(d => d.id === i.dishId)?.name.toLowerCase().includes(term)); const old = matches.length === 1 ? matches[0] : undefined; if (!old) { event("reply", { text: "Which cart item should I swap?", needsClarification: true }); res.end(); return; }
       const oldDish = dishes.find(d => d.id === old.dishId); const results = await tool<any[]>("search_restaurants", { maxPrice: (oldDish?.price ?? (req as any).user.profile.budget) }); let replacement: any;
-      for (const restaurant of results) { const menu = await tool<any>("get_menu", { restaurantId: restaurant.id }); replacement = menu.items.filter((d: any) => d.id !== old.dishId && d.spice < (oldDish?.spice ?? 99) && !validateDishForProfile(d, safetyProfile)).sort((a: any, b: any) => a.spice - b.spice)[0]; if (replacement) break; }
+      for (const restaurant of results) { const menu = await tool<any>("get_menu", { restaurantId: restaurant.id }); replacement = menu.items.filter((d: any) => d.id !== old.dishId && d.price <= oldDish!.price && d.spice < (oldDish?.spice ?? 99) && !validateDishForProfile(d, safetyProfile)).sort((a: any, b: any) => a.spice - b.spice)[0]; if (replacement) break; }
       if (!replacement) { event("reply", { text: "I couldn’t find a less spicy replacement that fits your profile. I kept the current cart." }); res.end(); return; }
-      await tool("remove_from_cart", { dishId: old.dishId }); await tool("add_to_cart", { dishId: replacement.id, quantity: old.quantity });
+      await tool("add_to_cart", { replaceDishId: old.dishId, dishId: replacement.id, quantity: old.quantity });
     } else {
       const vague = /^(something(?: nice)?|anything|food|dinner|lunch)( please)?\??$/.test(lower);
       if (vague) { event("reply", { text: "What cuisine or dish sounds good? I can also filter by budget, diet, and delivery time.", needsClarification: true }); res.end(); return; }
       const maxPrice = Number(lower.match(/(?:under|below|less than)\s*₹?\s*(\d+)/)?.[1]); const maxEta = Number(lower.match(/(?:in|within|arrives? in)\s*(\d+)\s*minutes?/)?.[1]); const cuisine = lower.includes("chinese") ? "chinese" : undefined;
       const dishTerms = ["prawn", "curry", "paneer", "biryani", "egg", "fried rice", "chicken", "dessert", "dosa", "noodles", "pizza", "burger"].filter(term => lower.includes(term));
       const requestedQuantity = Number(lower.match(/\b(?:order|make it|add)\s+(\d+)\b/)?.[1]) || (/\bfor (?:two|2)\b/.test(lower) ? 2 : 1);
+      const cart = await tool<any>("view_cart");
+      const limit = Number.isFinite(maxPrice) ? maxPrice : cart.maxTotal;
+      const spent = cart.items.reduce((sum: number, i: {dishId: string, quantity: number}) => sum + dishes.find(d => d.id === i.dishId)!.price * i.quantity, 0);
       const restaurantsFound = await tool<any[]>("search_restaurants", { ...(cuisine ? { cuisine } : {}), ...(maxPrice ? { maxPrice } : {}), ...(maxEta ? { maxEtaMinutes: maxEta } : {}) }); let choice: any; let fallbackChoice: any;
-      for (const restaurant of restaurantsFound) { const menu = await tool<any>("get_menu", { restaurantId: restaurant.id }); const matchesCommon = (d: any) => (!maxPrice || d.price <= maxPrice) && (!lower.includes("spicy") || d.spice >= 3) && (!lower.includes("mild") || d.spice <= 2) && !validateDishForProfile(d, safetyProfile); choice = menu.items.find((d: any) => matchesCommon(d) && dishTerms.every(term => `${d.name} ${d.description}`.toLowerCase().includes(term))); fallbackChoice ??= menu.items.find((d: any) => matchesCommon(d) && dishTerms.some(term => `${d.name} ${d.description}`.toLowerCase().includes(term))); if (choice) break; }
+      for (const restaurant of restaurantsFound) { const menu = await tool<any>("get_menu", { restaurantId: restaurant.id }); const matchesCommon = (d: any) => (limit === undefined || spent + d.price * requestedQuantity <= limit) && (!maxEta || d.etaMinutes <= maxEta) && (!lower.includes("spicy") || d.spice >= 3) && (!lower.includes("mild") || d.spice <= 2) && !validateDishForProfile(d, safetyProfile); choice = menu.items.find((d: any) => matchesCommon(d) && dishTerms.every(term => d.name.toLowerCase().includes(term))); fallbackChoice ??= menu.items.find((d: any) => matchesCommon(d) && dishTerms.some(term => d.name.toLowerCase().includes(term))); if (choice) break; }
       isAlternative = !choice && Boolean(fallbackChoice); choice ??= fallbackChoice;
       if (!choice) { event("reply", { text: "I couldn’t find a safe menu match for those constraints. What would you like me to relax?", needsClarification: true }); res.end(); return; }
-      await tool("add_to_cart", { dishId: choice.id, quantity: Math.min(20, requestedQuantity) });
+      await tool("add_to_cart", { dishId: choice.id, quantity: requestedQuantity, ...(limit === undefined ? {} : { maxTotal: limit }) });
     }
     const preview = await tool<any>("preview_order");
     const items = preview.items.map((i: any) => `${i.quantity} × ${i.dish.name} (₹${i.dish.price})`).join(", ");
-    event("reply", { text: `${preferenceNote}${isAlternative ? "I couldn’t find an exact match, so I chose the closest safe alternative. " : ""}Cart preview: ${items}. Total ₹${preview.total}.${preview.requiresExtraConfirmation ? " This is above ₹2,000; reply “yes, confirm over 2000” to approve." : " Reply yes to place the order."}`, confirmationId: preview.confirmationId, requiresExtraConfirmation: preview.requiresExtraConfirmation });
+    event("reply", { text: `${preferenceNote}${isAlternative ? "I couldn’t find an exact match, so I chose the closest safe alternative. " : ""}Cart preview: ${items}. Total ₹${preview.total}.${`${preview.overBudget ? " This exceeds your default budget." : ""}${preview.requiresExtraConfirmation ? " This is above ₹2,000." : ""} Reply “yes${preview.overBudget || preview.requiresExtraConfirmation ? ", confirm " + [preview.overBudget && "over budget", preview.requiresExtraConfirmation && "over 2000"].filter(Boolean).join(" and ") : ""}” to place the order.`}`, confirmationId: preview.confirmationId, requiresExtraConfirmation: preview.requiresExtraConfirmation });
     res.end();
   } catch (error) { event("reply", { text: `I couldn’t complete that: ${(error as Error).message}` }); res.end(); }
   finally { await client.close().catch(() => undefined); }
@@ -140,12 +150,39 @@ app.get("/api/restaurants", auth, (req, res) => {
 
   res.json(result);
 });
-app.get("/api/restaurants/:id/menu", auth, (req, res) => { const restaurant = restaurants.find(r => r.id === String(req.params.id)); if (!restaurant) return res.status(404).json({ error: "Restaurant not found" }); res.json({ restaurant, items: dishes.filter(d => d.restaurantId === restaurant.id) }); });
-app.get("/api/cart", auth, (req, res) => res.json(carts.get((req as any).user.id)));
-app.post("/api/cart/items", auth, (req, res) => { const body = z.object({ dishId: z.string(), quantity: z.number().int().min(1).max(20).default(1) }).safeParse(req.body); if (!body.success) return res.status(400).json({ error: body.error.flatten() }); const user = (req as any).user; const dish = dishes.find(d => d.id === body.data.dishId); if (!dish) return res.status(404).json({ error: "Dish not found" }); const restaurant = restaurants.find(r => r.id === dish.restaurantId)!; if (!restaurant.open) return res.status(409).json({ error: "Restaurant is closed" }); const safetyError = validateDishForProfile(dish, user.profile); if (safetyError) return res.status(403).json({ error: safetyError }); const cart = carts.get(user.id)!; const existing = cart.items.find(i => i.dishId === dish.id); if (existing) existing.quantity += body.data.quantity; else cart.items.push({ dishId: dish.id, quantity: body.data.quantity }); res.json(cart); });
-app.delete("/api/cart/items/:dishId", auth, (req, res) => { const cart = carts.get((req as any).user.id)!; cart.items = cart.items.filter(i => i.dishId !== String(req.params.dishId)); res.json(cart); });
-app.post("/api/orders/preview", auth, (req, res) => { const user = (req as any).user; const cart = carts.get(user.id)!; if (!cart.items.length) return res.status(400).json({ error: "Cart is empty" }); const total = cart.items.reduce((n, i) => n + dishes.find(d => d.id === i.dishId)!.price * i.quantity, 0); const confirmationId = randomUUID(); const ttl = Number(process.env.CONFIRMATION_TTL_SECONDS ?? 300) * 1000; confirmations.set(confirmationId, { userId: user.id, cartHash: cartHash(user.id), expiresAt: Date.now() + ttl }); res.json({ confirmationId, expiresInSeconds: ttl / 1000, total, requiresExtraConfirmation: total > 2000, items: cart.items.map(i => ({ ...i, dish: dishes.find(d => d.id === i.dishId) })) }); });
-app.post("/api/orders", auth, (req, res) => { const user = (req as any).user; const cart = carts.get(user.id)!; const proof = confirmations.get(req.body?.confirmationId); if (!proof || proof.userId !== user.id || proof.expiresAt < Date.now() || proof.cartHash !== cartHash(user.id)) return res.status(409).json({ error: "Invalid, expired, or stale confirmation id" }); if (!cart.items.length) return res.status(400).json({ error: "Cart is empty" }); const total = cart.items.reduce((n, i) => n + dishes.find(d => d.id === i.dishId)!.price * i.quantity, 0); if (total > 2000 && req.body?.highValueConfirmed !== true) return res.status(409).json({ error: "Orders above ₹2,000 need extra confirmation", requiresHighValueConfirmation: true }); const invalid = cart.items.map(i => dishes.find(d => d.id === i.dishId)!).find(d => validateDishForProfile(d, user.profile) || !restaurants.find(r => r.id === d.restaurantId)?.open); if (invalid) return res.status(409).json({ error: "Cart no longer meets safety or restaurant availability rules" }); confirmations.delete(req.body.confirmationId); const order = { id: randomUUID(), userId: user.id, items: structuredClone(cart.items), total, status: "PLACED" as const, createdAt: Date.now() }; orders.set(order.id, order); orderEvents.emit(order.id, order); cart.items = []; res.status(201).json(order); });
+app.get("/api/restaurants/:id/menu", auth, (req, res) => { const restaurant = restaurants.find(r => r.id === String(req.params.id)); if (!restaurant) return res.status(404).json({ error: "Restaurant not found" }); res.json({ restaurant, items: dishes.filter(d => d.restaurantId === restaurant.id).map(d => ({ ...d, etaMinutes: d.prepMinutes + travelMinutes(restaurant, (req as any).user.profile) })) }); });
+app.get("/api/cart", auth, (req, res) => {
+  const cart = carts.get((req as any).user.id)!;
+  const items = cart.items.map(i => ({ ...i, dish: dishes.find(d => d.id === i.dishId)! }));
+  res.json({ ...cart, items, total: items.reduce((sum, i) => sum + i.quantity * i.dish.price, 0) });
+});
+app.post("/api/cart/items", auth, (req, res) => {
+  const body = z.object({ dishId: z.string(), quantity: z.number().int().min(1).max(20).default(1), replaceDishId: z.string().optional(), maxTotal: z.number().nonnegative().optional() }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: body.error.flatten() });
+  const { dishId, quantity, replaceDishId, maxTotal } = body.data;
+  const user = (req as any).user;
+  const cart = carts.get(user.id)!;
+  const dish = dishes.find(d => d.id === dishId);
+  if (!dish) return res.status(404).json({ error: "Dish not found" });
+  const restaurant = restaurants.find(r => r.id === dish.restaurantId);
+  if (!restaurant?.open || restaurant.city.toLowerCase() !== user.profile.city.toLowerCase()) return res.status(409).json({ error: "Restaurant unavailable at your location" });
+  const error = validateDishForProfile(dish, user.profile);
+  if (error) return res.status(403).json({ error });
+  if (replaceDishId && !cart.items.some(i => i.dishId === replaceDishId)) return res.status(409).json({ error: "Item no longer in cart" });
+  const items = structuredClone(cart.items.filter(i => i.dishId !== replaceDishId));
+  const existing = items.find(i => i.dishId === dishId);
+  if (existing) existing.quantity += quantity;
+  else items.push({ dishId, quantity });
+  const limit = maxTotal ?? cart.maxTotal;
+  const total = items.reduce((sum, i) => sum + dishes.find(d => d.id === i.dishId)!.price * i.quantity, 0);
+  if (limit !== undefined && total > limit) return res.status(409).json({ error: "That change exceeds your requested cart budget of ₹" + limit });
+  cart.items = items;
+  cart.maxTotal = limit;
+  res.json(cart);
+});
+app.delete("/api/cart/items/:dishId", auth, (req, res) => { const cart = carts.get((req as any).user.id)!; cart.items = cart.items.filter(i => i.dishId !== String(req.params.dishId)); if (!cart.items.length) delete cart.maxTotal; res.json(cart); });
+app.post("/api/orders/preview", auth, (req, res) => { const user = (req as any).user; const cart = carts.get(user.id)!; if (!cart.items.length) return res.status(400).json({ error: "Cart is empty" }); const total = cart.items.reduce((n, i) => n + dishes.find(d => d.id === i.dishId)!.price * i.quantity, 0); const confirmationId = randomUUID(); const ttl = Number(process.env.CONFIRMATION_TTL_SECONDS ?? 300) * 1000; confirmations.set(confirmationId, { userId: user.id, cartHash: cartHash(user.id), expiresAt: Date.now() + ttl }); res.json({ confirmationId, expiresInSeconds: ttl / 1000, total, overBudget: total > user.profile.budget, requiresExtraConfirmation: total > 2000, items: cart.items.map(i => ({ ...i, dish: dishes.find(d => d.id === i.dishId) })) }); });
+app.post("/api/orders", auth, (req, res) => { const user = (req as any).user; const cart = carts.get(user.id)!; const proof = confirmations.get(req.body?.confirmationId); if (!proof || proof.userId !== user.id || proof.expiresAt < Date.now() || proof.cartHash !== cartHash(user.id)) return res.status(409).json({ error: "Invalid, expired, or stale confirmation id" }); if (!cart.items.length) return res.status(400).json({ error: "Cart is empty" }); const total = cart.items.reduce((n, i) => n + dishes.find(d => d.id === i.dishId)!.price * i.quantity, 0); if (total > user.profile.budget && req.body?.budgetConfirmed !== true) return res.status(409).json({ error: "Explicit approval required above your default budget" }); if (total > 2000 && req.body?.highValueConfirmed !== true) return res.status(409).json({ error: "Orders above ₹2,000 need extra confirmation", requiresHighValueConfirmation: true }); const invalid = cart.items.map(i => dishes.find(d => d.id === i.dishId)!).find(d => validateDishForProfile(d, user.profile) || !restaurants.find(r => r.id === d.restaurantId)?.open); if (invalid) return res.status(409).json({ error: "Cart no longer meets safety or restaurant availability rules" }); confirmations.delete(req.body.confirmationId); const order = { id: randomUUID(), userId: user.id, items: structuredClone(cart.items), total, status: "PLACED" as const, createdAt: Date.now() }; orders.set(order.id, order); orderEvents.emit(order.id, order); cart.items = []; delete cart.maxTotal; res.status(201).json(order); });
 function groupHash(groupId: string) { return JSON.stringify(groups.get(groupId)?.items ?? []); }
 function groupView(groupId: string, viewerId: string) { const group = groups.get(groupId)!; const items = group.items.map(i => ({ ...i, contributor: group.members.find(m => m.userId === i.userId)?.displayName ?? "Member", dish: dishes.find(d => d.id === i.dishId) })); return { ...group, items, total: items.reduce((sum, i) => sum + (i.dish?.price ?? 0) * i.quantity, 0), canCheckout: group.ownerId === viewerId && group.status === "OPEN" }; }
 app.post("/api/groups", auth, (req, res) => { const user = (req as any).user; const title = z.string().trim().min(1).max(80).default("Group order").parse(req.body?.title); const id = randomUUID(); const group = { id, ownerId: user.id, title, status: "OPEN" as const, members: [{ userId: user.id, displayName: user.email?.split("@")[0] ?? "Host" }], items: [], createdAt: Date.now() }; groups.set(id, group); res.status(201).json({ ...groupView(id, user.id), inviteUrl: `${process.env.WEB_BASE_URL ?? "http://localhost:5173"}/?group=${id}` }); });
@@ -159,7 +196,7 @@ app.get("/api/orders/:id", auth, (req, res) => { const order = orders.get(String
 app.get("/api/orders/:id/events", auth, (req, res) => { const orderId = String(req.params.id); const order = orders.get(orderId); if (!order || order.userId !== (req as any).user.id) return res.status(404).json({ error: "Order not found" }); res.status(200); res.setHeader("Content-Type", "text/event-stream"); res.setHeader("Cache-Control", "no-cache, no-transform"); res.setHeader("Connection", "keep-alive"); res.flushHeaders?.(); const send = (value: typeof order) => res.write(`event: order-status\ndata: ${JSON.stringify({ id: value.id, status: value.status, updatedAt: Date.now() })}\n\n`); send(order); if (["DELIVERED", "CANCELLED"].includes(order.status)) { res.end(); return; } const listener = (value: typeof order) => { send(value); if (["DELIVERED", "CANCELLED"].includes(value.status)) { orderEvents.off(orderId, listener); res.end(); } }; orderEvents.on(orderId, listener); req.on("close", () => orderEvents.off(orderId, listener)); });
 app.post("/api/orders/:id/cancel", auth, (req, res) => { const order = orders.get(String(req.params.id)); if (!order || order.userId !== (req as any).user.id) return res.status(404).json({ error: "Order not found" }); if (["OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"].includes(order.status)) return res.status(409).json({ error: "Order can no longer be cancelled" }); order.status = "CANCELLED"; orderEvents.emit(order.id, order); res.json(order); });
 function advanceOrders() { const next: Record<string, "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED"> = { PLACED: "ACCEPTED", ACCEPTED: "PREPARING", PREPARING: "OUT_FOR_DELIVERY", OUT_FOR_DELIVERY: "DELIVERED" }; return [...orders.values()].filter(o => next[o.status]).map(o => { o.status = next[o.status]; orderEvents.emit(o.id, o); return o; }); }
-app.post("/api/simulator/tick", (_req, res) => { const changed = advanceOrders(); res.json({ advanced: changed.length, orders: changed }); });
+
 const simulatorInterval = Number(process.env.SIMULATOR_INTERVAL_MS ?? 15000);
 if (simulatorInterval > 0) { const timer = setInterval(() => { const changed = advanceOrders(); if (changed.length) void persistState().catch(error => console.error("Simulator persistence failed", error)); }, simulatorInterval); timer.unref(); }
 const port = Number(process.env.API_PORT ?? process.env.PORT ?? 3001); if (process.env.NODE_ENV !== "test") void (async () => { await loadLocalDataset(); await initializePersistence(); app.listen(port, () => console.log(`Commerce API listening on ${port}`)); })().catch(error => { console.error("Persistence initialization failed", error); process.exitCode = 1; });

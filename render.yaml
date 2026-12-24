@@ -10,6 +10,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: WEB_BASE_URL
+        value: https://twiggy-genie-web-dipak.onrender.com
       - key: API_PORT
         value: "10000"
       - key: DATABASE_URL

@@ -11,3 +11,5 @@ CREATE TABLE IF NOT EXISTS orders (id text PRIMARY KEY, user_id text NOT NULL RE
 CREATE TABLE IF NOT EXISTS confirmations (id text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id), cart_hash text NOT NULL, expires_at timestamptz NOT NULL, group_id text);
 ALTER TABLE confirmations ADD COLUMN IF NOT EXISTS group_id text;
 CREATE TABLE IF NOT EXISTS group_orders (id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id), title text NOT NULL, status text NOT NULL, members jsonb NOT NULL, items jsonb NOT NULL, order_id text, created_at timestamptz NOT NULL DEFAULT now());
+
+ALTER TABLE carts ADD COLUMN IF NOT EXISTS max_total numeric;
