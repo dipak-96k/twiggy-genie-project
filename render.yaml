@@ -34,7 +34,7 @@ services:
       - key: MCP_PORT
         value: "10000"
       - key: COMMERCE_API_URL
-        value: http://twiggy-genie-api-dipak:10000
+        value: https://twiggy-genie-api-dipak.onrender.com
 
   - type: web
     name: twiggy-genie-web-dipak
