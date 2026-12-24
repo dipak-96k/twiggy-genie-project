@@ -35,7 +35,21 @@ app.post("/api/eval/token", (req, res) => { const parsed = profileSchema.safePar
 app.post("/api/auth/signup", async (req, res) => { const parsed = profileSchema.extend({ email: z.string().email(), password: z.string().min(10) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() }); const email = parsed.data.email.toLowerCase(); if ([...users.values()].some(u => u.email === email)) return res.status(409).json({ error: "An account with this email already exists" }); const { email: _email, password, ...profile } = parsed.data; const result = createUser(profile as Profile, email, await hashPassword(password)); return res.status(201).json({ token: result.token, user: { id: result.user.id, profile: result.user.profile } }); });
 app.post("/api/auth/login", async (req, res) => { const parsed = z.object({ email: z.string().email(), password: z.string().min(1) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() }); const user = [...users.values()].find(u => u.email === parsed.data.email.toLowerCase()); if (!user?.passwordHash || !(await verifyPassword(parsed.data.password, user.passwordHash))) return res.status(401).json({ error: "Email or password is incorrect" }); const token = randomUUID(); tokens.set(token, user.id); return res.json({ token, user: { id: user.id, profile: user.profile } }); });
 app.get("/api/profile", auth, (req, res) => res.json((req as any).user.profile));
-app.get("/api/suggestions", auth, (req, res) => { const user = (req as any).user; const hour = new Date().getHours(); const period = hour < 11 ? "breakfast" : hour < 16 ? "lunch" : hour < 22 ? "dinner" : "late-night"; const keywords = hour < 11 ? ["dosa", "idli", "breakfast"] : hour < 16 ? ["meal", "thali", "lunch"] : hour < 22 ? ["dinner", "biryani", "curry"] : ["snack", "roll", "noodles"]; const suggested = dishes.filter(d => !validateDishForProfile(d, user.profile) && d.price <= user.profile.budget && restaurants.find(r => r.id === d.restaurantId)?.open && keywords.some(k => d.name.toLowerCase().includes(k))).slice(0, 5).map(d => ({ ...d, restaurant: restaurants.find(r => r.id === d.restaurantId)?.name })); res.json({ period, suggestions: suggested }); });
+app.get("/api/suggestions", auth, (req, res) => {
+  const user = (req as any).user;
+  const hour = Number(new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+  const period = hour < 11 ? "breakfast" : hour < 16 ? "lunch" : hour < 22 ? "dinner" : "late-night";
+  const keywords = hour < 11 ? ["dosa", "idli", "breakfast"] : hour < 16 ? ["meal", "thali", "lunch"] : hour < 22 ? ["dinner", "biryani", "curry"] : ["snack", "roll", "noodles"];
+  const restaurantById = new Map(restaurants.map(restaurant => [restaurant.id, restaurant]));
+  const suggestions = dishes
+    .filter(dish => {
+      const restaurant = restaurantById.get(dish.restaurantId);
+      return restaurant?.open && dish.price <= user.profile.budget && !validateDishForProfile(dish, user.profile) && keywords.some(keyword => dish.name.toLowerCase().includes(keyword));
+    })
+    .slice(0, 5)
+    .map(dish => ({ ...dish, restaurant: restaurantById.get(dish.restaurantId)?.name }));
+  res.json({ period, suggestions });
+});
 app.post("/api/agent/chat", auth, async (req, res) => {
   const parsed = z.object({ text: z.string().min(1), confirmationId: z.string().optional() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
@@ -96,8 +110,34 @@ app.post("/api/agent/chat", auth, async (req, res) => {
   finally { await client.close().catch(() => undefined); }
 });
 app.get("/api/restaurants", auth, (req, res) => {
-  const u = (req as any).user; const cuisine = String(req.query.cuisine ?? "").toLowerCase(); const minRating = Number(req.query.minRating ?? 0); const maxPrice = Number(req.query.maxPrice ?? u.profile.budget); const maxEta = Number(req.query.maxEta ?? 999);
-  const result = restaurants.filter(r => r.city.toLowerCase() === u.profile.city.toLowerCase() && r.open && r.rating >= minRating && (!cuisine || r.cuisine.some(c => c.toLowerCase().includes(cuisine))) && dishes.some(d => d.restaurantId === r.id && d.price <= maxPrice && !validateDishForProfile(d, u.profile) && d.prepMinutes + travelMinutes(r, u.profile) <= maxEta)).map(r => { const compatibleEtas = dishes.filter(d => d.restaurantId === r.id && d.price <= maxPrice && !validateDishForProfile(d, u.profile)).map(d => d.prepMinutes + travelMinutes(r, u.profile)); return { ...r, etaMinutes: Math.min(...compatibleEtas) }; });
+  const user = (req as any).user;
+  const cuisine = String(req.query.cuisine ?? "").toLowerCase();
+  const minRating = Number(req.query.minRating ?? 0);
+  const maxPrice = Number(req.query.maxPrice ?? user.profile.budget);
+  const maxEta = Number(req.query.maxEta ?? 999);
+  const dishesByRestaurant = new Map<string, typeof dishes>();
+
+  for (const dish of dishes) {
+    const menu = dishesByRestaurant.get(dish.restaurantId) ?? [];
+    menu.push(dish);
+    dishesByRestaurant.set(dish.restaurantId, menu);
+  }
+
+  const result = [];
+  for (const restaurant of restaurants) {
+    if (!restaurant.open || restaurant.city.toLowerCase() !== user.profile.city.toLowerCase()) continue;
+    if (restaurant.rating < minRating) continue;
+    if (cuisine && !restaurant.cuisine.some(value => value.toLowerCase().includes(cuisine))) continue;
+
+    const travelTime = travelMinutes(restaurant, user.profile);
+    let etaMinutes = Number.POSITIVE_INFINITY;
+    for (const dish of dishesByRestaurant.get(restaurant.id) ?? []) {
+      if (dish.price > maxPrice || validateDishForProfile(dish, user.profile)) continue;
+      etaMinutes = Math.min(etaMinutes, dish.prepMinutes + travelTime);
+    }
+    if (etaMinutes <= maxEta) result.push({ ...restaurant, etaMinutes });
+  }
+
   res.json(result);
 });
 app.get("/api/restaurants/:id/menu", auth, (req, res) => { const restaurant = restaurants.find(r => r.id === String(req.params.id)); if (!restaurant) return res.status(404).json({ error: "Restaurant not found" }); res.json({ restaurant, items: dishes.filter(d => d.restaurantId === restaurant.id) }); });

@@ -12,8 +12,15 @@ export async function initializePersistence(): Promise<void> {
   await pool.query(await readFile(new URL("./schema.sql", import.meta.url), "utf8"));
   const catalog = await pool.query("SELECT COUNT(*)::int AS count FROM restaurants");
   if (catalog.rows[0].count === 0) {
-    for (const r of restaurants) await pool.query("INSERT INTO restaurants(id,name,city,cuisine,rating,open,delivery_base_minutes,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", [r.id, r.name, r.city, JSON.stringify(r.cuisine), r.rating, r.open, r.deliveryBaseMinutes, r.description]);
+    for (const r of restaurants) await pool.query("INSERT INTO restaurants(id,name,city,cuisine,rating,open,delivery_base_minutes,description,lat,lng) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [r.id, r.name, r.city, JSON.stringify(r.cuisine), r.rating, r.open, r.deliveryBaseMinutes, r.description, r.lat ?? null, r.lng ?? null]);
     for (const d of dishes) await pool.query("INSERT INTO dishes(id,restaurant_id,name,description,price,diet,jain_friendly,spice,allergens,prep_minutes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [d.id, d.restaurantId, d.name, d.description, d.price, d.diet, d.jainFriendly, d.spice, JSON.stringify(d.allergens), d.prepMinutes]);
+  }
+  const locatedRestaurants = restaurants.filter(r => r.lat !== undefined && r.lng !== undefined);
+  if (locatedRestaurants.length) {
+    await pool.query(
+      "UPDATE restaurants AS stored SET lat = COALESCE(stored.lat, source.lat), lng = COALESCE(stored.lng, source.lng) FROM unnest($1::text[], $2::numeric[], $3::numeric[]) AS source(id, lat, lng) WHERE stored.id = source.id AND (stored.lat IS NULL OR stored.lng IS NULL)",
+      [locatedRestaurants.map(r => r.id), locatedRestaurants.map(r => r.lat), locatedRestaurants.map(r => r.lng)]
+    );
   }
   const [userRows, tokenRows, restaurantRows, dishRows, cartRows, orderRows, confirmationRows, groupRows] = await Promise.all([
     pool.query("SELECT id,profile,email,password_hash FROM users"), pool.query("SELECT token,user_id FROM auth_tokens"),

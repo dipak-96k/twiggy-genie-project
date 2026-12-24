@@ -75,7 +75,7 @@ Run `set EVAL_INTENTS=40&& npm run eval` on Windows, or `EVAL_INTENTS=40 npm run
 | Task success rate | 100% (40/40) |
 | Constraint violations | 0 |
 | Average MCP tool calls | 7.15 |
-| Average end-to-end latency | 47 ms |
+| Average end-to-end latency | 50 ms |
 | Estimated LLM cost | $0.00 |
 | Shared group order flow | Passed (host + friend + safe items + host confirmation) |
 | Preference memory | Passed (prior order recalled through Genie/MCP) |
