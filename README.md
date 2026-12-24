@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-AI food ordering over MCP. This first backend slice includes a commerce API, per-user bearer tokens, safety checks for cart additions, and an MCP server with a short-lived preview confirmation required to place an order.
+Food ordering over MCP. The project includes a commerce API, per-user bearer tokens, safety checks for cart additions, and an MCP server with a short-lived preview confirmation required to place an order.
 
 ## Requirements
 
