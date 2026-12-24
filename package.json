@@ -1,0 +1,38 @@
+{
+  "name": "twiggy-genie",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:api": "tsx watch apps/api/src/server.ts",
+    "dev:mcp": "tsx watch apps/mcp/src/server.ts",
+    "dev:web": "vite --host 0.0.0.0",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "seed": "tsx packages/database/src/seed.ts",
+    "dataset:check": "node -e \"const fs=require('fs'),p='data/twiggy_genie_v1/';for(const f of ['restaurants','dishes','intents']){const x=JSON.parse(fs.readFileSync(p+f+'.json','utf8'));console.log(f+': '+x.length)}\"",
+    "eval": "tsx evals/run-local.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@vitejs/plugin-react": "^4.5.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.5.0",
+    "express": "^5.1.0",
+    "pg": "^8.16.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.25.49"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.15.30",
+    "@types/pg": "^8.15.4",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.7",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

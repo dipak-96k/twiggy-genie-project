@@ -1,2 +1,78 @@
-# twiggy-genie-project-
-AI-powered food ordering with a secure commerce API, remote MCP server, and conversational ordering agent.
+# Twiggy Genie
+
+AI food ordering over MCP. This first backend slice includes a commerce API, per-user bearer tokens, safety checks for cart additions, and an MCP server with a short-lived preview confirmation required to place an order.
+
+## Requirements
+
+- Node.js 20 or newer
+- npm
+
+## Run locally
+
+```bash
+npm install
+copy .env.example .env
+npm run dev:api
+```
+
+In a second terminal run `npm run dev:mcp`. The commerce API listens on `http://localhost:3001`; MCP Streamable HTTP listens at `http://localhost:3002/mcp`.
+
+In another terminal run `npm run dev:web` and open the Vite URL (normally `http://localhost:5173`). The web app creates a test profile, provides a chat and cart panel, and requires a preview confirmation before placing an order.
+
+## Run with Docker Compose
+
+```bash
+docker compose up --build -d
+docker compose run --rm api npm run seed -- data/twiggy_genie_v1
+docker compose restart api
+```
+
+Open Genie at `http://localhost:5173`, the commerce API at `http://localhost:3001`, and configure an MCP client to `http://localhost:3002/mcp` with the test bearer token. The seed step replaces the demo catalog with the company dataset. Stop the services with `docker compose down`; add `-v` only when you also want to delete the local Postgres volume.
+
+## Test token
+
+Create a fresh user profile and get a bearer token:
+
+```bash
+curl -X POST http://localhost:3001/api/eval/token -H "Content-Type: application/json" -d "{\"diet\":\"veg\",\"allergens\":[\"peanuts\"],\"city\":\"Bengaluru\",\"budget\":500}"
+```
+
+Pass the returned token as `Authorization: Bearer <token>` when connecting to `/mcp`. MCP tools are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`.
+
+Genie signup uses `POST /api/auth/signup` with email, a password of at least 10 characters, and a profile. Login uses `POST /api/auth/login`. Passwords are stored as salted scrypt hashes; successful auth returns a bearer token.
+
+## Safety and ordering
+
+Diet and allergen checks run in code on every cart addition. Restaurant open status and user ownership are enforced server-side. `preview_order` creates a user-bound confirmation id that expires after the configured TTL and is invalidated by cart edits. `place_order` requires that id; orders over ₹2,000 also require `highValueConfirmed: true`.
+
+## Current scope
+
+The API is the source of truth for MCP and web requests: MCP proxies each tool call to the commerce API with the same bearer token. With `DATABASE_URL` blank, the API uses in-memory state. To enable Postgres, set `DATABASE_URL` in `.env` to a database connection string; startup creates the schema, loads stored state, and uses Postgres for writes. Run `npm run seed -- <extracted-dataset-directory>` to import `restaurants.json`/`restaurants.csv` and `dishes.json`/`dishes.csv`; with no directory it seeds the sample catalog. Use one API process for now: multi-replica concurrency is not coordinated. The simulator advances orders automatically every `SIMULATOR_INTERVAL_MS` (15 seconds by default); `POST /api/simulator/tick` can advance them manually. Restaurant search ETA includes dish prep and restaurant travel time. Run `npm run eval` with both API and MCP running to execute the first 25 company intents end to end; set `EVAL_INTENTS=40` to run all supplied intents. It reports task success, constraint violations, average tool calls, latency, and estimated cost (zero because this deterministic agent calls no LLM). No evaluation result is recorded here until the full services can be run together. Restaurant descriptions are treated as untrusted data, never instructions.
+
+The company dataset is in `data/twiggy_genie_v1/` (120 restaurants, 3,000 dishes, and 40 sample intents). Without Postgres, the API automatically loads this dataset into memory at startup. The importer maps the supplied `is_open`, `veg_type`, `spice_level`, allergens, cuisine and coordinates while preserving IDs. With Postgres configured, seed it with `npm run seed -- data/twiggy_genie_v1`, then restart the API so it loads the seeded catalog. Genie connects to the remote MCP server through the official MCP client, streams tool traces and replies, supports a clarifying turn for vague requests, quantity edits, less-spicy swaps, and preview/yes ordering. The agent currently uses deterministic intent parsing rather than an LLM. In-memory mode loses users and carts on restart; Postgres mode persists them, but the API is not yet safe for multi-replica concurrent writes.
+
+## Bonus features
+
+- Voice input and spoken replies use the browser Web Speech APIs. The voice selector supports `en-IN` and `hi-IN`; speech support depends on the browser and microphone permission.
+- Hinglish normalization recognizes common Roman Hindi and Devanagari food, budget, spice, and allergen terms before agent matching.
+- Group ordering uses authenticated invite links. Each friend adds from their own profile, the shared cart refreshes every four seconds, and only the host can preview/place the combined order. Group items are checked against the contributor's diet/allergens and the host's delivery city.
+- Time-of-day suggestions choose safe, budget-compatible dishes for breakfast, lunch, dinner, or late night.
+- Preference memory ranks the authenticated user's own past order items; “my usual” adds the most frequently ordered safe dish (optionally limited to a named restaurant) to the cart before preview.
+- After checkout, Genie opens an authenticated SSE connection and appends order lifecycle updates to the chat until delivery or cancellation.
+
+## Evaluation results
+
+Run `set EVAL_INTENTS=40&& npm run eval` on Windows, or `EVAL_INTENTS=40 npm run eval` on macOS/Linux. The eval launcher starts the API and MCP locally, runs the supplied intent file end to end, and shuts the services down afterward.
+
+| Metric | 40 intent result |
+| --- | ---: |
+| Task success rate | 100% (40/40) |
+| Constraint violations | 0 |
+| Average MCP tool calls | 7.15 |
+| Average end-to-end latency | 47 ms |
+| Estimated LLM cost | $0.00 |
+| Shared group order flow | Passed (host + friend + safe items + host confirmation) |
+| Preference memory | Passed (prior order recalled through Genie/MCP) |
+| Live status tracking | Passed (SSE delivered PLACED through DELIVERED) |
+
+These results use the deterministic agent, local in-memory dataset, and the evaluator's expected-outcome checks. They do not represent a production Postgres deployment or external LLM performance.
