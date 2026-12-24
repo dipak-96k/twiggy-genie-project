@@ -31,7 +31,7 @@ Open Genie at `http://localhost:5173`, the commerce API at `http://localhost:300
 
 ## Deploy the public demo to Render
 
-The repository includes `render.yaml` for a no-cost demo deployment: a static Genie site, the commerce API, the remote MCP server, and a free Postgres database. Open the [Render Blueprint creation page](https://dashboard.render.com/blueprint/new), connect `dipak-96k/twiggy-genie-project-`, choose the `main` branch, and apply the Blueprint. Render will build all three app services and link the database. The free web services can sleep while idle; the free Postgres database expires after 30 days, so treat this as a demo and do not store data you need to keep. No payment method or paid plan is required by this Blueprint.
+The repository includes `render.yaml` for a no-cost demo deployment: a static Genie site, the commerce API, the remote MCP server, and a free Postgres database. Open the [Render Blueprint creation page](https://dashboard.render.com/blueprint/new), connect `dipak-96k/twiggy-genie-project-`, choose the `main` branch, and apply the Blueprint. Render will build all three app services and link the database. The API connects to MCP through Render's private service network. The free web services can sleep while idle; the free Postgres database expires after 30 days, so treat this as a demo and do not store data you need to keep. No payment method or paid plan is required by this Blueprint.
 
 After it is live, check `/health` on the API service. The MCP endpoint is `https://<MCP-service-host>/mcp`; create evaluator tokens with `POST https://<API-service-host>/api/eval/token`. The static web service gets the API hostname from Render at build time.
 
@@ -75,7 +75,7 @@ Run `set EVAL_INTENTS=40&& npm run eval` on Windows, or `EVAL_INTENTS=40 npm run
 | Task success rate | 100% (40/40) |
 | Constraint violations | 0 |
 | Average MCP tool calls | 7.15 |
-| Average end-to-end latency | 50 ms |
+| Average end-to-end latency | 44 ms |
 | Estimated LLM cost | $0.00 |
 | Shared group order flow | Passed (host + friend + safe items + host confirmation) |
 | Preference memory | Passed (prior order recalled through Genie/MCP) |

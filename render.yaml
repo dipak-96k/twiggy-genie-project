@@ -18,6 +18,8 @@ services:
           property: connectionString
       - key: SIMULATOR_INTERVAL_MS
         value: "15000"
+      - key: MCP_SERVER_URL
+        value: http://twiggy-genie-mcp-dipak:10000/mcp
 
   - type: web
     name: twiggy-genie-mcp-dipak
