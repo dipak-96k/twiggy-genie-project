@@ -31,9 +31,9 @@ Open Genie at `http://localhost:5173`, the commerce API at `http://localhost:300
 
 ## Deploy the public demo to Render
 
-The repository includes `render.yaml` for a no-cost demo deployment: a static Genie site, the commerce API, the remote MCP server, and a free Postgres database. Open the [Render Blueprint creation page](https://dashboard.render.com/blueprint/new), connect `dipak-96k/twiggy-genie-project-`, choose the `main` branch, and apply the Blueprint. Render will build all three app services and link the database. The API connects to MCP using its public HTTPS endpoint. The free web services can sleep while idle; the free Postgres database expires after 30 days, so treat this as a demo and do not store data you need to keep. No payment method or paid plan is required by this Blueprint.
+The repository includes `render.yaml` for a no-cost demo deployment: a static Genie site, the commerce API, the remote MCP server, and a free Postgres database. Open the [Render Blueprint creation page](https://dashboard.render.com/blueprint/new), connect `dipak-96k/twiggy-genie-project-`, choose the `main` branch, and apply the Blueprint. Render will build all three app services and link the database. The API mounts the same MCP router at `/mcp` and Genie reaches it over loopback. Token creation and MCP share one service startup. The separate MCP service remains available for existing clients. The free web services can sleep while idle; the free Postgres database expires after 30 days, so treat this as a demo and do not store data you need to keep. No payment method or paid plan is required by this Blueprint.
 
-After it is live, check `/health` on the API service. The MCP endpoint is `https://<MCP-service-host>/mcp`; create evaluator tokens with `POST https://<API-service-host>/api/eval/token`. The static web service gets the API hostname from Render at build time.
+After it is live, check `/health` on the API service. The submission MCP endpoint is `https://twiggy-genie-api-dipak.onrender.com/mcp`; create evaluator tokens with `POST https://<API-service-host>/api/eval/token`. The static web service gets the API hostname from Render at build time.
 
 ## Test token
 
@@ -101,4 +101,4 @@ On December 25, 2026 UTC, the official SDK client exercised the public Render de
 
 The first three accounts encountered HTTP 502 during MCP connection, before their allergen assertions ran. The unchanged repeat used 15 new accounts, completed 57 tool calls, and passed all assertions. The first run issued 45 tool calls. First-connection availability remains a public-demo risk.
 
-To reproduce, set `EVAL_API_URL=https://twiggy-genie-api-dipak.onrender.com` and `EVAL_MCP_URL=https://twiggy-genie-mcp-dipak.onrender.com/mcp`, then run `node evals/independent.mjs` from the repository root. The script exits nonzero if any case fails.
+To reproduce, set `EVAL_API_URL=https://twiggy-genie-api-dipak.onrender.com` and `EVAL_MCP_URL=https://twiggy-genie-api-dipak.onrender.com/mcp`, then run `node evals/independent.mjs` from the repository root. The script exits nonzero if any case fails.

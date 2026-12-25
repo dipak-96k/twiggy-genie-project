@@ -24,7 +24,19 @@ async function task(label, venue, overrides, run) {
     const response = await fetch(api + "/api/eval/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(profile) });
     assert.equal(response.status, 201);
     const { token } = await response.json();
+    if (tasks === 1 && process.env.EVAL_COLD_START === "1") {
+      const before = await (await fetch(api + "/health")).json();
+      assert.ok(before.startedAt && before.revision && before.mcpPath === "/mcp");
+      assert.equal(endpoint, new URL(before.mcpPath, api).href);
+      console.log("Cold-start baseline", before.startedAt, before.revision);
+      await new Promise(resolve => setTimeout(resolve, 16 * 60_000));
+    }
     await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), { requestInit: { headers: { Authorization: "Bearer " + token } } }));
+    if (tasks === 1 && process.env.EVAL_COLD_START === "1") {
+      const after = await (await fetch(api + "/health")).json();
+      console.log("After first MCP initialize", after.startedAt, after.revision);
+      assert.ok(Date.parse(after.startedAt) >= Date.now() - 120_000, "Could not verify a fresh process");
+    }
     async function call(name, args = {}, expectedError) {
       calls++;
       const result = await client.callTool({ name, arguments: args });

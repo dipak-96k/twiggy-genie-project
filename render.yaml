@@ -21,7 +21,7 @@ services:
       - key: SIMULATOR_INTERVAL_MS
         value: "15000"
       - key: MCP_SERVER_URL
-        value: https://twiggy-genie-mcp-dipak.onrender.com/mcp
+        value: http://127.0.0.1:10000/mcp
 
   - type: web
     name: twiggy-genie-mcp-dipak
@@ -30,6 +30,7 @@ services:
     plan: free
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm run start:mcp
+    healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production

@@ -14,9 +14,14 @@ import type { Profile } from "../../../packages/domain/src/types.js";
 import { initializePersistence, isPersistenceEnabled, persistState } from "../../../packages/database/src/persistence.js";
 import { loadLocalDataset } from "../../../packages/database/src/catalog.js";
 
+import { mcpRouter } from "../../mcp/src/router.js";
+
+const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3001);
+const localOrigin = "http://127.0.0.1:" + port;
 export const app = express();
 const orderEvents = new EventEmitter(); orderEvents.setMaxListeners(0);
 app.use(cors()); app.use(express.json());
+app.use(mcpRouter(localOrigin));
 app.use((req, res, next) => {
   if (!isPersistenceEnabled() || !["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
   const send = res.json.bind(res);
@@ -28,10 +33,11 @@ const scrypt = promisify(scryptCb);
 async function hashPassword(password: string) { const salt = randomBytes(16).toString("hex"); const key = await scrypt(password, salt, 64) as Buffer; return `${salt}:${key.toString("hex")}`; }
 async function verifyPassword(password: string, stored: string) { const [salt, hex] = stored.split(":"); if (!salt || !hex) return false; const expected = Buffer.from(hex, "hex"); const actual = await scrypt(password, salt, expected.length) as Buffer; return expected.length === actual.length && timingSafeEqual(expected, actual); }
 function auth(req: express.Request, res: express.Response, next: express.NextFunction) { const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""); const user = userForToken(token); if (!user) return res.status(401).json({ error: "Invalid bearer token" }); (req as any).user = user; next(); }
+const startedAt = new Date().toISOString();
 const cityCenters: Record<string, [number, number]> = { Bengaluru: [12.9716, 77.5946], Mumbai: [19.076, 72.8777], Delhi: [28.6139, 77.209], Hyderabad: [17.385, 78.4867], Chennai: [13.0827, 80.2707], Pune: [18.5204, 73.8567] };
 function travelMinutes(restaurant: (typeof restaurants)[number], profile: Profile): number { const target = profile.lat !== undefined && profile.lng !== undefined ? [profile.lat, profile.lng] : cityCenters[profile.city]; if (restaurant.lat === undefined || restaurant.lng === undefined || !target) return restaurant.deliveryBaseMinutes; const rad = Math.PI / 180, dLat = (target[0] - restaurant.lat) * rad, dLng = (target[1] - restaurant.lng) * rad; const a = Math.sin(dLat / 2) ** 2 + Math.cos(restaurant.lat * rad) * Math.cos(target[0] * rad) * Math.sin(dLng / 2) ** 2; const km = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)); return Math.max(5, Math.ceil(km * 2)); }
 function normalizeHinglish(input: string) { let value = input.toLowerCase(); const phrases: Array<[RegExp, string]> = [[/mujhe|मुझे/g, "i want"], [/chahiye|चाहिए/g, "please"], [/bina|बिना/g, "without"], [/moongfali|मूंगफली/g, "peanuts"], [/tez masaledar|तेज मसालेदार|तीखा|मसालेदार|masaledar/g, "spicy"], [/shakahari|शाकाहारी/g, "vegetarian"], [/jain|जैन/g, "jain"], [/jaldi|जल्दी/g, "quick"], [/chicken|चिकन|मुर्गा/g, "chicken"], [/dosa|डोसा/g, "dosa"], [/खाना|खाने/g, "food"], [/चावल/g, "rice"], [/दो/g, "two"], [/rupaye|rupees|रुपये/g, "rupees"], [/kam|कम/g, "less"]]; for (const [pattern, replacement] of phrases) value = value.replace(pattern, replacement); value = value.replace(/(\d+)\s*(?:rupees|rs|₹)?\s*se\s*less/g, "under $1"); value = value.replace(/\bse\s*less\b/g, "under"); return value.replace(/\s+/g, " ").trim(); }
-app.get("/health", (_req, res) => res.json({ ok: true, service: "twiggy-commerce" }));
+app.get("/health", (_req, res) => res.json({ ok: true, service: "twiggy-commerce", mcpPath: "/mcp", startedAt, revision: process.env.RENDER_GIT_COMMIT }));
 app.post("/api/eval/token", (req, res) => { const parsed = profileSchema.safeParse(req.body); if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() }); const { token } = createUser(parsed.data as Profile); return res.status(201).json({ token }); });
 app.post("/api/auth/signup", async (req, res) => { const parsed = profileSchema.extend({ email: z.string().email(), password: z.string().min(10) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() }); const email = parsed.data.email.toLowerCase(); if ([...users.values()].some(u => u.email === email)) return res.status(409).json({ error: "An account with this email already exists" }); const { email: _email, password, ...profile } = parsed.data; const result = createUser(profile as Profile, email, await hashPassword(password)); return res.status(201).json({ token: result.token, user: { id: result.user.id, profile: result.user.profile } }); });
 app.post("/api/auth/login", async (req, res) => { const parsed = z.object({ email: z.string().email(), password: z.string().min(1) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() }); const user = [...users.values()].find(u => u.email === parsed.data.email.toLowerCase()); if (!user?.passwordHash || !(await verifyPassword(parsed.data.password, user.passwordHash))) return res.status(401).json({ error: "Email or password is incorrect" }); const token = randomUUID(); tokens.set(token, user.id); return res.json({ token, user: { id: user.id, profile: user.profile } }); });
@@ -75,7 +81,7 @@ app.post("/api/agent/chat", auth, async (req, res) => {
     return;
   }
   const client = new Client({ name: "twiggy-genie-web", version: "0.1.0" });
-  const transport = new StreamableHTTPClientTransport(new URL(process.env.MCP_SERVER_URL ?? "http://localhost:3002/mcp"), { fetch: fetchWithStartupRetry, requestInit: { headers: { Authorization: `Bearer ${token}` } } });
+  const transport = new StreamableHTTPClientTransport(new URL(process.env.RENDER ? localOrigin + "/mcp" : process.env.MCP_SERVER_URL ?? localOrigin + "/mcp"), { fetch: fetchWithStartupRetry, requestInit: { headers: { Authorization: `Bearer ${token}` } } });
   async function tool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> { event("trace", { tool: name, input: args, state: "running" }); const result: any = await client.callTool({ name, arguments: args }); if (result.isError) throw new Error(result.content?.[0]?.text ?? `${name} failed`); const raw = result.structuredContent?.restaurants ?? result.structuredContent?.json ?? result.structuredContent ?? result.content?.find((x: any) => x.type === "text")?.text; const value = typeof raw === "string" ? JSON.parse(raw) : raw; event("trace", { tool: name, state: "complete", output: value }); return value as T; }
   try {
     await client.connect(transport);
@@ -211,4 +217,4 @@ function advanceOrders() { const next: Record<string, "ACCEPTED" | "PREPARING" |
 
 const simulatorInterval = Number(process.env.SIMULATOR_INTERVAL_MS ?? 15000);
 if (simulatorInterval > 0) { const timer = setInterval(() => { const changed = advanceOrders(); if (changed.length) void persistState().catch(error => console.error("Simulator persistence failed", error)); }, simulatorInterval); timer.unref(); }
-const port = Number(process.env.API_PORT ?? process.env.PORT ?? 3001); if (process.env.NODE_ENV !== "test") void (async () => { await loadLocalDataset(); await initializePersistence(); app.listen(port, () => console.log(`Commerce API listening on ${port}`)); })().catch(error => { console.error("Persistence initialization failed", error); process.exitCode = 1; });
+if (process.env.NODE_ENV !== "test") void (async () => { await loadLocalDataset(); await initializePersistence(); app.listen(port, () => console.log(`Commerce API listening on ${port}`)); })().catch(error => { console.error("Persistence initialization failed", error); process.exitCode = 1; });
