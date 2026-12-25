@@ -102,3 +102,11 @@ On December 25, 2026 UTC, the official SDK client exercised the public Render de
 The first three accounts encountered HTTP 502 during MCP connection, before their allergen assertions ran. The unchanged repeat used 15 new accounts, completed 57 tool calls, and passed all assertions. The first run issued 45 tool calls. First-connection availability remains a public-demo risk.
 
 To reproduce, set `EVAL_API_URL=https://twiggy-genie-api-dipak.onrender.com` and `EVAL_MCP_URL=https://twiggy-genie-api-dipak.onrender.com/mcp`, then run `node evals/independent.mjs` from the repository root. The script exits nonzero if any case fails.
+
+### Verified first run after Render spin-down
+
+Use **https://twiggy-genie-api-dipak.onrender.com/mcp** with a token from the same host's `POST /api/eval/token`. This is the submission endpoint. It serves the official Streamable HTTP router in the commerce process and forwards commerce calls over loopback. The older standalone MCP hostname is a compatibility endpoint.
+
+On December 25, 2026 UTC, revision `772f435` passed **15/15 on the first run**, with **57 tool calls, zero failed cases, and no client retry of initialization**. The runner minted the first account before leaving the service idle for 16 minutes. Its first request after idle was an authenticated MCP initialize. A subsequent health check showed that the process start time moved from **03:16:11.247** to **03:32:33.950 UTC** on the same revision. The run covered all 15 cases in the table above, including the three allergen cases previously interrupted by 502s. This measurement applies to the submission endpoint.
+
+To repeat the cold run, use the public URLs above, set `EVAL_COLD_START=1`, and run `node evals/independent.mjs`. Leave the API and MCP idle during the interval. The first case's reported duration includes the deliberate 16-minute wait.
