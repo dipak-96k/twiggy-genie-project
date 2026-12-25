@@ -131,8 +131,23 @@ app.post("/api/agent/chat", auth, async (req, res) => {
       await tool("add_to_cart", { dishId: choice.id, quantity: requestedQuantity, ...(limit === undefined ? {} : { maxTotal: limit }) });
     }
     const preview = await tool<any>("preview_order");
-    const items = preview.items.map((i: any) => `${i.quantity} × ${i.dish.name} (₹${i.dish.price})`).join(", ");
-    event("reply", { text: `${preferenceNote}${isAlternative ? "I couldn’t find an exact match, so I chose the closest safe alternative. " : ""}Cart preview: ${items}. Total ₹${preview.total}.${`${preview.overBudget ? " This exceeds your default budget." : ""}${preview.requiresExtraConfirmation ? " This is above ₹2,000." : ""} Reply “yes${preview.overBudget || preview.requiresExtraConfirmation ? ", confirm " + [preview.overBudget && "over budget", preview.requiresExtraConfirmation && "over 2000"].filter(Boolean).join(" and ") : ""}” to place the order.`}`, confirmationId: preview.confirmationId, requiresExtraConfirmation: preview.requiresExtraConfirmation });
+    const money = (amount: number) => "₹" + amount.toLocaleString("en-IN");
+    const items = preview.items.map(({ quantity, dish }: { quantity: number; dish: { name: string; price: number } }) => {
+      const unitPrice = quantity > 1 ? ` (${money(dish.price)} each)` : "";
+      return `• ${quantity} × ${dish.name}${unitPrice} — ${money(quantity * dish.price)}`;
+    });
+    const approvals = [preview.overBudget && "over budget", preview.requiresExtraConfirmation && "over 2000"].filter(Boolean);
+    const confirmation = approvals.length ? "yes, confirm " + approvals.join(" and ") : "yes";
+    const sections = [
+      preferenceNote.trim(),
+      isAlternative && "I couldn’t find an exact match, so I chose the closest safe alternative.",
+      ["Your cart", ...items].join("\n"),
+      `Total: ${money(preview.total)}`,
+      preview.overBudget && `This exceeds your default budget of ${money(userProfile.budget)}.`,
+      preview.requiresExtraConfirmation && "This order is above ₹2,000.",
+      `To place the order, reply “${confirmation}”.`
+    ];
+    event("reply", { text: sections.filter(Boolean).join("\n\n"), confirmationId: preview.confirmationId, requiresExtraConfirmation: preview.requiresExtraConfirmation });
     res.end();
   } catch (error) { event("reply", { text: chatErrorMessage(error) }); res.end(); }
   finally { await client.close().catch(() => undefined); }
