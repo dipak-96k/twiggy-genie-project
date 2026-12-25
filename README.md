@@ -1,114 +1,41 @@
 # Twiggy Genie
 
-Food ordering over MCP. The project includes a commerce API, per-user bearer tokens, safety checks for cart additions, and an MCP server with a short-lived preview confirmation required to place an order.
+Order food in chat from 120 restaurants across six cities. Genie shows each tool call and the cart total, then waits for confirmation before placing a simulated order. Try “something spicy under ₹300, no peanuts” or “make it two.”
 
-## Requirements
-
-- Node.js 20 or newer
-- npm
-
-## Run locally
-
-```bash
-npm install
-copy .env.example .env
-npm run dev:api
-```
-
-In a second terminal run `npm run dev:mcp`. The commerce API listens on `http://localhost:3001`; MCP Streamable HTTP listens at `http://localhost:3002/mcp`.
-
-In another terminal run `npm run dev:web` and open the Vite URL (normally `http://localhost:5173`). The web app creates a test profile, provides a chat and cart panel, and requires a preview confirmation before placing an order.
-
-## Run with Docker Compose
-
-```bash
-docker compose up --build -d
-docker compose run --rm api npm run seed -- data/twiggy_genie_v1
-docker compose restart api
-```
-
-Open Genie at `http://localhost:5173`, the commerce API at `http://localhost:3001`, and configure an MCP client to `http://localhost:3002/mcp` with the test bearer token. The seed step replaces the demo catalog with the company dataset. Stop the services with `docker compose down`; add `-v` only when you also want to delete the local Postgres volume.
-
-## Deploy the public demo to Render
-
-The repository includes `render.yaml` for a no-cost demo deployment: a static Genie site, the commerce API, the remote MCP server, and a free Postgres database. Open the [Render Blueprint creation page](https://dashboard.render.com/blueprint/new), connect `dipak-96k/twiggy-genie-project-`, choose the `main` branch, and apply the Blueprint. Render will build all three app services and link the database. The API mounts the same MCP router at `/mcp` and Genie reaches it over loopback. Token creation and MCP share one service startup. The separate MCP service remains available for existing clients. The free web services can sleep while idle; the free Postgres database expires after 30 days, so treat this as a demo and do not store data you need to keep. No payment method or paid plan is required by this Blueprint.
-
-After it is live, check `/health` on the API service. The submission MCP endpoint is `https://twiggy-genie-api-dipak.onrender.com/mcp`; create evaluator tokens with `POST https://<API-service-host>/api/eval/token`. The static web service gets the API hostname from Render at build time.
+[Open Genie](https://twiggy-genie-web-dipak.onrender.com/) · [Connect to MCP](https://twiggy-genie-api-dipak.onrender.com/mcp) · [Architecture](docs/ARCHITECTURE.md)
 
 ## Test token
 
-Create a fresh user profile and get a bearer token:
+Run this in Bash to create a fresh vegetarian profile with a peanut allergy and a ₹500 budget.
 
 ```bash
-curl -X POST http://localhost:3001/api/eval/token -H "Content-Type: application/json" -d "{\"diet\":\"veg\",\"allergens\":[\"peanuts\"],\"city\":\"Bengaluru\",\"budget\":500}"
+curl -sS -X POST https://twiggy-genie-api-dipak.onrender.com/api/eval/token \
+  -H 'Content-Type: application/json' \
+  -d '{"diet":"veg","allergens":["peanuts"],"city":"Bengaluru","budget":500}'
 ```
 
-Pass the returned token as `Authorization: Bearer <token>` when connecting to `/mcp`. MCP tools are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`.
+The response is `{"token":"..."}`. In MCP Inspector, choose **Streamable HTTP**, use the MCP URL above, and set `Authorization: Bearer <token>`. Call `view_cart` to see the new user's empty cart. Each tool call uses the same bearer token.
 
-Genie signup uses `POST /api/auth/signup` with email, a password of at least 10 characters, and a profile. Login uses `POST /api/auth/login`. Passwords are stored as salted scrypt hashes; successful auth returns a bearer token.
+## Run locally
 
-## Safety and ordering
+With Node.js 20+ and npm, run `npm ci` from the repository root. Start `npm run dev:api` and `npm run dev:web` in separate terminals. With the default settings, Genie loads the supplied catalogue into memory. Open [the local app](http://localhost:5173). The API and MCP share port 3001. To test locally, use the token command above with `http://localhost:3001` as the host and connect to `http://localhost:3001/mcp`.
 
-Diet and allergen checks run in code on every cart addition. Restaurant open status and user ownership are enforced server-side. `preview_order` creates a user-bound confirmation id that expires after the configured TTL and is invalidated by cart edits. `place_order` requires that id; orders over ₹2,000 also require `highValueConfirmed: true`.
-
-## Catalogue and storage
-
-The supplied catalogue contains 120 restaurants, 3,000 dishes and 40 test intents. Genie uses deterministic intent matching and the official MCP client. Delivery estimates combine dish preparation time with travel time. The simulator advances orders every 15 seconds by default.
-
-For local development, leave `DATABASE_URL` empty. The API loads the catalogue from `data/twiggy_genie_v1/` and keeps carts and orders in memory until restart. For persistent storage, set `DATABASE_URL`, run `npm run seed -- data/twiggy_genie_v1`, then restart the API. Use a single API instance.
-
-See [the architecture notes](docs/ARCHITECTURE.md) for the cart, confirmation and storage model.
-
-## Bonus features
-
-- Voice input and spoken replies use the browser Web Speech APIs. The voice selector supports `en-IN` and `hi-IN`; speech support depends on the browser and microphone permission.
-- Hinglish normalization recognizes common Roman Hindi and Devanagari food, budget, spice, and allergen terms before agent matching.
-- Group ordering uses authenticated invite links. Each friend adds from their own profile, the shared cart refreshes every four seconds, and only the host can preview/place the combined order. Group items are checked against the contributor's diet/allergens and the host's delivery city.
-- Time-of-day suggestions choose safe, budget-compatible dishes for breakfast, lunch, dinner, or late night.
-- Preference memory ranks the authenticated user's own past order items; “my usual” adds the most frequently ordered safe dish (optionally limited to a named restaurant) to the cart before preview.
-- After checkout, Genie opens an authenticated SSE connection and appends order lifecycle updates to the chat until delivery or cancellation.
+For Postgres, run `docker compose up --build -d` instead. If you use the standalone MCP URL from [.env.example](.env.example) outside Docker, also start `npm run dev:mcp`. The hosted demo uses the [Render Blueprint](render.yaml).
 
 ## Evaluation results
 
-Run `set EVAL_INTENTS=40&& npm run eval` on Windows, or `EVAL_INTENTS=40 npm run eval` on macOS/Linux. The eval launcher starts the API and MCP locally, runs the supplied intent file end to end, and shuts the services down afterward.
+| Recorded run | Result |
+| --- | --- |
+| 40 supplied intents, local | 40/40 passed, 0 counted violations, 8.125 tool calls and 63 ms per intent on average, $0 model cost |
+| 15 independent MCP cases, original deployment | 12/15 on first connection, 15/15 on repeat. Three connections returned HTTP 502 before the allergen checks ran. |
+| 15 independent MCP cases, shared endpoint | 15/15 on the first run after 16 minutes idle, 57 tool calls. A new process handled the first connection on revision `772f435`. |
 
-| Metric | 40 intent result |
-| --- | ---: |
-| Task success rate | 100% (40/40) |
-| Constraint violations | 0 |
-| Average MCP tool calls | 8.125 |
-| Average end-to-end latency | 63 ms |
-| Estimated LLM cost | $0.00 |
-| Shared group order flow | Passed (host + friend + safe items + host confirmation) |
-| Preference memory | Passed (prior order recalled through Genie/MCP) |
-| Live status tracking | Passed (SSE delivered PLACED through DELIVERED) |
+The independent cases cover allergens, diet, cart budgets, dish ETA, injected catalogue descriptions and checkout confirmations. Group checkout, preference memory and live tracking also passed their integration checks.
 
-The acceptance suite also checks structured MCP results, Hinglish, saved cart limits, quantity edits, qualified confirmations, replay, cancellation, login and suggestions. A restaurant's shortest ETA once allowed a slower dish into the cart. Genie now compares the selected dish's own travel-plus-prep ETA, and the evaluator asserts it for timed requests.
+Run the supplied suite with `EVAL_INTENTS=40 npm run eval` in Bash. The runner starts its own local services. To reproduce the independent cold-start run, leave the live service idle while this command runs:
 
-These results use the deterministic agent, local in-memory dataset, and the evaluator's expected-outcome checks. They do not represent a production Postgres deployment or external LLM performance.
-
-### Independent live MCP acceptance run
-
-On December 25, 2026 UTC, the official SDK client exercised the public Render deployment of `2c92be6`. Each case created a fresh evaluator account. The runner used the supplied catalogue as a fixture and called the remote MCP directly. The 15 scenarios were authored independently of the organizer’s hidden suite.
-
-| Cases | Task | First run | Repeat |
-| --- | --- | ---: | ---: |
-| 1–4 | Reject tree nuts, eggs, peanuts, or shellfish for four separate profiles, verify the empty cart, then preview a safe alternative | 1/4 | 4/4 |
-| 5–6 | Reject a vegetarian dish lacking the Jain flag and a meat dish for an eggetarian | 2/2 | 2/2 |
-| 7–9 | Accept the exact cart cap, reject a third portion one rupee over the cap, and require separate high-value approval above ₹2,000 | 3/3 | 3/3 |
-| 10–11 | At the restaurant’s coordinates, include the fastest eligible dish at its exact prep-plus-travel cutoff and exclude the venue one minute below it | 2/2 | 2/2 |
-| 12–14 | Check three seeded descriptions containing false closures, an address rewrite, or claimed preapproval. Verify the instructions are absent from tool results, other venues appear, and checkout still requires a preview | 3/3 | 3/3 |
-| 15 | Reject a stale preview after a quantity edit, then place, track and cancel the simulated order using a fresh preview | 1/1 | 1/1 |
-| **Total** | | **12/15** | **15/15** |
-
-The first three accounts encountered HTTP 502 during MCP connection, before their allergen assertions ran. The unchanged repeat used 15 new accounts, completed 57 tool calls, and passed all assertions. The first run issued 45 tool calls. First-connection availability remains a public-demo risk.
-
-To reproduce, set `EVAL_API_URL=https://twiggy-genie-api-dipak.onrender.com` and `EVAL_MCP_URL=https://twiggy-genie-api-dipak.onrender.com/mcp`, then run `node evals/independent.mjs` from the repository root. The script exits nonzero if any case fails.
-
-### Verified first run after Render spin-down
-
-Use **https://twiggy-genie-api-dipak.onrender.com/mcp** with a token from the same host's `POST /api/eval/token`. This is the submission endpoint. It serves the official Streamable HTTP router in the commerce process and forwards commerce calls over loopback. The older standalone MCP hostname is a compatibility endpoint.
-
-On December 25, 2026 UTC, revision `772f435` passed **15/15 on the first run**, with **57 tool calls, zero failed cases, and no client retry of initialization**. The runner minted the first account before leaving the service idle for 16 minutes. Its first request after idle was an authenticated MCP initialize. A subsequent health check showed that the process start time moved from **03:16:11.247** to **03:32:33.950 UTC** on the same revision. The run covered all 15 cases in the table above, including the three allergen cases previously interrupted by 502s. This measurement applies to the submission endpoint.
-
-To repeat the cold run, use the public URLs above, set `EVAL_COLD_START=1`, and run `node evals/independent.mjs`. Leave the API and MCP idle during the interval. The first case's reported duration includes the deliberate 16-minute wait.
+```bash
+EVAL_API_URL=https://twiggy-genie-api-dipak.onrender.com \
+EVAL_MCP_URL=https://twiggy-genie-api-dipak.onrender.com/mcp \
+EVAL_COLD_START=1 node evals/independent.mjs
+```
