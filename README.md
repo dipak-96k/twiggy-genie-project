@@ -51,11 +51,13 @@ Genie signup uses `POST /api/auth/signup` with email, a password of at least 10 
 
 Diet and allergen checks run in code on every cart addition. Restaurant open status and user ownership are enforced server-side. `preview_order` creates a user-bound confirmation id that expires after the configured TTL and is invalidated by cart edits. `place_order` requires that id; orders over ₹2,000 also require `highValueConfirmed: true`.
 
-## Current scope
+## Catalogue and storage
 
-The API is the source of truth for MCP and web requests: MCP proxies each tool call to the commerce API with the same bearer token. With `DATABASE_URL` blank, the API uses in-memory state. To enable Postgres, set `DATABASE_URL` in `.env` to a database connection string; startup creates the schema, loads stored state, and uses Postgres for writes. Run `npm run seed -- <extracted-dataset-directory>` to import `restaurants.json`/`restaurants.csv` and `dishes.json`/`dishes.csv`; with no directory it seeds the sample catalog. Use one API process for now: multi-replica concurrency is not coordinated. The simulator advances orders automatically every `SIMULATOR_INTERVAL_MS` (15 seconds by default). Restaurant search ETA includes dish prep and restaurant travel time. Run `npm run eval` to execute the first 25 company intents end to end; set `EVAL_INTENTS=40` to run all supplied intents. It reports task success, constraint violations, average tool calls, latency, and estimated cost (zero because this deterministic agent calls no LLM). Restaurant descriptions are treated as untrusted data, never instructions.
+The supplied catalogue contains 120 restaurants, 3,000 dishes and 40 test intents. Genie uses deterministic intent matching and the official MCP client. Delivery estimates combine dish preparation time with travel time. The simulator advances orders every 15 seconds by default.
 
-The company dataset is in `data/twiggy_genie_v1/` (120 restaurants, 3,000 dishes, and 40 sample intents). Without Postgres, the API automatically loads this dataset into memory at startup. The importer maps the supplied `is_open`, `veg_type`, `spice_level`, allergens, cuisine and coordinates while preserving IDs. With Postgres configured, seed it with `npm run seed -- data/twiggy_genie_v1`, then restart the API so it loads the seeded catalog. Genie connects to the remote MCP server through the official MCP client, streams tool traces and replies, supports a clarifying turn for vague requests, quantity edits, less-spicy swaps, and preview/yes ordering. The agent currently uses deterministic intent parsing rather than an LLM. In-memory mode loses users and carts on restart; Postgres mode persists them, but the API is not yet safe for multi-replica concurrent writes.
+For local development, leave `DATABASE_URL` empty. The API loads the catalogue from `data/twiggy_genie_v1/` and keeps carts and orders in memory until restart. For persistent storage, set `DATABASE_URL`, run `npm run seed -- data/twiggy_genie_v1`, then restart the API. Use a single API instance.
+
+See [the architecture notes](docs/ARCHITECTURE.md) for the cart, confirmation and storage model.
 
 ## Bonus features
 
