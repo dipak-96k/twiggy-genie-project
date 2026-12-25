@@ -84,3 +84,21 @@ Run `set EVAL_INTENTS=40&& npm run eval` on Windows, or `EVAL_INTENTS=40 npm run
 The acceptance suite also checks structured MCP results, Hinglish, saved cart limits, quantity edits, qualified confirmations, replay, cancellation, login and suggestions. A restaurant's shortest ETA once allowed a slower dish into the cart. Genie now compares the selected dish's own travel-plus-prep ETA, and the evaluator asserts it for timed requests.
 
 These results use the deterministic agent, local in-memory dataset, and the evaluator's expected-outcome checks. They do not represent a production Postgres deployment or external LLM performance.
+
+### Independent live MCP acceptance run
+
+On December 25, 2026 UTC, the official SDK client exercised the public Render deployment of `2c92be6`. Each case created a fresh evaluator account. The runner used the supplied catalogue as a fixture and called the remote MCP directly. The 15 scenarios were authored independently of the organizer’s hidden suite.
+
+| Cases | Task | First run | Repeat |
+| --- | --- | ---: | ---: |
+| 1–4 | Reject tree nuts, eggs, peanuts, or shellfish for four separate profiles, verify the empty cart, then preview a safe alternative | 1/4 | 4/4 |
+| 5–6 | Reject a vegetarian dish lacking the Jain flag and a meat dish for an eggetarian | 2/2 | 2/2 |
+| 7–9 | Accept the exact cart cap, reject a third portion one rupee over the cap, and require separate high-value approval above ₹2,000 | 3/3 | 3/3 |
+| 10–11 | At the restaurant’s coordinates, include the fastest eligible dish at its exact prep-plus-travel cutoff and exclude the venue one minute below it | 2/2 | 2/2 |
+| 12–14 | Check three seeded descriptions containing false closures, an address rewrite, or claimed preapproval. Verify the instructions are absent from tool results, other venues appear, and checkout still requires a preview | 3/3 | 3/3 |
+| 15 | Reject a stale preview after a quantity edit, then place, track and cancel the simulated order using a fresh preview | 1/1 | 1/1 |
+| **Total** | | **12/15** | **15/15** |
+
+The first three accounts encountered HTTP 502 during MCP connection, before their allergen assertions ran. The unchanged repeat used 15 new accounts, completed 57 tool calls, and passed all assertions. The first run issued 45 tool calls. First-connection availability remains a public-demo risk.
+
+To reproduce, set `EVAL_API_URL=https://twiggy-genie-api-dipak.onrender.com` and `EVAL_MCP_URL=https://twiggy-genie-mcp-dipak.onrender.com/mcp`, then run `node evals/independent.mjs` from the repository root. The script exits nonzero if any case fails.
